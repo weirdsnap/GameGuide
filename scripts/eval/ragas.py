@@ -7,9 +7,9 @@ Usage:
     pip install ragas datasets
 
     # Run evaluation
-    python scripts/evaluate_ragas.py --game all              # All games
-    python scripts/evaluate_ragas.py --game hollow_knight     # Single game
-    python scripts/evaluate_ragas.py --game all --limit 5     # Quick test (5 per game)
+    python scripts/eval/ragas.py --game all              # All games
+    python scripts/eval/ragas.py --game hollow_knight     # Single game
+    python scripts/eval/ragas.py --game all --limit 5     # Quick test (5 per game)
 
     # Reports saved to: evaluation/reports/ragas_{game}_{timestamp}.json
 """

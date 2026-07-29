@@ -7,14 +7,14 @@
 
 用法：
     cd /data/learning/agent
-    python3 scripts/run_on_mac.py --game all          ← 构建所有游戏
-     python3 scripts/run_on_mac.py --game oni           ← 只构建某个游戏
-     python3 scripts/run_on_mac.py --game terraria
-     python3 scripts/run_on_mac.py --game silksong
-     python3 scripts/run_on_mac.py --game hollow_knight
-     python3 scripts/run_on_mac.py --game cyberpunk2077
-     python3 scripts/run_on_mac.py --game va11halla
-     python3 scripts/run_on_mac.py --game mhw
+    python3 scripts/tool/mac_build.py --game all          ← 构建所有游戏
+    python3 scripts/tool/mac_build.py --game oni           ← 只构建某个游戏
+    python3 scripts/tool/mac_build.py --game terraria
+    python3 scripts/tool/mac_build.py --game silksong
+    python3 scripts/tool/mac_build.py --game hollow_knight
+    python3 scripts/tool/mac_build.py --game cyberpunk2077
+    python3 scripts/tool/mac_build.py --game va11halla
+    python3 scripts/tool/mac_build.py --game mhw
 
 前置条件：
     pip install -r requirements.txt              # 安装 fastembed 等依赖
@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 from typing import List, Dict
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 GAMES_DIR = PROJECT_ROOT / "games"
 
 GAME_DATA: Dict[str, Dict[str, str]] = {

@@ -484,7 +484,7 @@ def main():
     conn.close()
 
     print("\n✅ MHW 数据补全完成!")
-    print("💡 下一步: 在 Mac 上重新构建向量库: python3 scripts/ingest_game.py --game mhw")
+    print("💡 下一步: 在 Mac 上重新构建向量库: python3 scripts/tool/ingest_game.py --game mhw")
 
 
 # ── Item list page ──

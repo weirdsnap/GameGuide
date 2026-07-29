@@ -3,10 +3,10 @@
 补充 Wiki 数据：为指定游戏抓取新分类的页面，追加到已有的 wiki_data.md。
 
 用法：
-  python scripts/enrich_wiki_data.py --game oni
-  python scripts/enrich_wiki_data.py --game terraria
-  python scripts/enrich_wiki_data.py --game silksong
-  python scripts/enrich_wiki_data.py --game all
+  python scripts/enrich/wiki_data.py --game oni
+  python scripts/enrich/wiki_data.py --game terraria
+  python scripts/enrich/wiki_data.py --game silksong
+  python scripts/enrich/wiki_data.py --game all
 """
 
 import json

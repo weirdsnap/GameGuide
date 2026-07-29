@@ -6,10 +6,10 @@ For each game, fetches raw wikitext from the wiki API,
 extracts infobox/structured data, and builds SQLite databases.
 
 Usage:
-  python scripts/build_game_db.py --game terraria
-  python scripts/build_game_db.py --game oni
-  python scripts/build_game_db.py --game silksong
-  python scripts/build_game_db.py --game all
+  python scripts/build/build_game_db.py --game terraria
+  python scripts/build/build_game_db.py --game oni
+  python scripts/build/build_game_db.py --game silksong
+  python scripts/build/build_game_db.py --game all
 """
 
 import argparse

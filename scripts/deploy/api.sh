@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────
-# start_api.sh — 服务器端启动 API Server
+# api.sh — 服务器端启动 API Server
 #
 # 用法:
-#   bash scripts/start_api.sh
+#   bash scripts/deploy/api.sh
 #
 # 功能:
 #   1. 关停旧的 api_server 进程（如果有）
@@ -17,7 +17,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$SCRIPT_DIR"
 
 PORT="${PORT:-8765}"

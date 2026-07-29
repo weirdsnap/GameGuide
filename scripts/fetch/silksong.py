@@ -131,7 +131,7 @@ def main():
     
     print(f"\n{'='*50}")
     print(f"✅ 完成: {ok} 页 / {kb:.0f}K")
-    print(f"   下一步: Mac 上 python3 scripts/ingest_game.py --game silksong")
+    print(f"   下一步: Mac 上 python3 scripts/tool/ingest_game.py --game silksong")
     print(f"{'='*50}")
 
 if __name__ == "__main__":

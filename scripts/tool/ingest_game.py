@@ -3,11 +3,14 @@
 向量库构建器 — 为指定游戏构建 FAISS 向量库。
 
 用法：
-  python scripts/ingest_game.py --game oni
-  python scripts/ingest_game.py --game terraria
-  python scripts/ingest_game.py --game silksong
-  python scripts/ingest_game.py --game hollow_knight
-  python scripts/ingest_game.py --game all
+  python scripts/tool/ingest_game.py --game oni
+  python scripts/tool/ingest_game.py --game terraria
+  python scripts/tool/ingest_game.py --game silksong
+  python scripts/tool/ingest_game.py --game hollow_knight
+  python scripts/tool/ingest_game.py --game all
+  python scripts/tool/ingest_game.py --game cyberpunk2077
+  python scripts/tool/ingest_game.py --game mhw
+  python scripts/tool/ingest_game.py --game va11halla
 """
 
 import argparse

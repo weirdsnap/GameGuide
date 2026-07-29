@@ -4,10 +4,10 @@
 支持中文（--lang zh）和英文（默认）Wiki。
 
 用法：
-  python scripts/fetch_wiki.py cyberpunk2077
-  python scripts/fetch_wiki.py --lang zh va11halla
-  python scripts/fetch_wiki.py --all
-  python scripts/fetch_wiki.py --lang zh --all
+  python scripts/fetch/wiki.py cyberpunk2077
+  python scripts/fetch/wiki.py --lang zh va11halla
+  python scripts/fetch/wiki.py --all
+  python scripts/fetch/wiki.py --lang zh --all
 """
 
 import argparse

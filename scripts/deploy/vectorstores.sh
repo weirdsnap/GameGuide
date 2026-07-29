@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────
-# deploy_vectorstores.sh — 将 Mac 本地构建的向量库 scp 到服务器
+# vectorstores.sh — 将 Mac 本地构建的向量库 scp 到服务器
 #
 # 用法:
-#   bash scripts/deploy_vectorstores.sh [全部|游戏名...]
+#   bash scripts/deploy/vectorstores.sh [全部|游戏名...]
 #
 # 例子:
-#   bash scripts/deploy_vectorstores.sh                   ← 全部 7 个游戏
-#   bash scripts/deploy_vectorstores.sh hollow_knight     ← 只传空洞骑士
-#   bash scripts/deploy_vectorstores.sh mhw silksong      ← 只传 MHW + 丝之歌
+#   bash scripts/deploy/vectorstores.sh                   ← 全部 7 个游戏
+#   bash scripts/deploy/vectorstores.sh hollow_knight     ← 只传空洞骑士
+#   bash scripts/deploy/vectorstores.sh mhw silksong      ← 只传 MHW + 丝之歌
 #
 # SSH 密码:
 #   全程只输一次密码（使用 SSH ControlMaster 复用连接）
 #
 # 前提:
 #   1. 先在本地 git pull 并跑完 ingest:
-#        python3 scripts/ingest_game.py --game all
+#        python3 scripts/tool/ingest_game.py --game all
 #   2. 确认下面 SERVER 变量正确
-#   3. 传完后 SSH 到服务器用 scripts/start_api.sh 重启 API
+#   3. 传完后 SSH 到服务器用 scripts/deploy/api.sh 重启 API
 # ─────────────────────────────────────────────────────────────
 
 set -euo pipefail
@@ -97,5 +97,5 @@ echo "下一步 — SSH 到服务器重启 API:"
 echo "  ssh ${SERVER}"
 echo "  cd ${REMOTE_ROOT}"
 echo "  git pull"
-echo "  bash scripts/start_api.sh"
+echo "  bash scripts/deploy/api.sh"
 echo ""
