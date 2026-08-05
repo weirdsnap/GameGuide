@@ -24,6 +24,7 @@ from langgraph.prebuilt import create_react_agent as create_agent
 from rag_agent.config import LLM_CONFIG
 from rag_agent.game_router import AVAILABLE_GAMES, GAMES_DIR, build_common_rules, build_game_description, build_game_prompt, detect_game, is_switch_query
 from rag_agent.vectorstore import get_retriever, load_vectorstore
+from rag_agent.refactor.graph import get_graph
 
 logger = logging.getLogger(__name__)
 
@@ -533,6 +534,7 @@ _MENU_NEW = """请问你想问哪款游戏的攻略？请选择：
 5. 🐉 **怪物猎人荒野** (Monster Hunter Wilds)
 6. 🤖 **赛博朋克2077** (Cyberpunk 2077)
 7. 🍸 **赛博朋克酒保行动** (VA-11 Hall-A)
+8. 🧙 **博德之门3** (Baldur's Gate 3)
 
 直接告诉我游戏名称就可以开始啦！"""
 
@@ -545,6 +547,7 @@ _MENU_SWITCH = """你想切换到哪个游戏？请选择：
 5. 🐉 **怪物猎人荒野** (Monster Hunter Wilds)
 6. 🤖 **赛博朋克2077** (Cyberpunk 2077)
 7. 🍸 **赛博朋克酒保行动** (VA-11 Hall-A)
+8. 🧙 **博德之门3** (Baldur's Gate 3)
 
 直接告诉我游戏名称就可以啦！"""
 
@@ -643,7 +646,7 @@ def _resolve_game(question: str, history: Optional[list] = None):
             _reset_game_state()
             fallback_prompt = (
                 "用户问了一个游戏问题，但这个游戏不在你的知识库中（支持的游戏："
-                "空洞骑士、丝之歌、缺氧、泰拉瑞亚、怪物猎人荒野、赛博朋克2077、赛博朋克酒保行动）。\n\n"
+                "空洞骑士、丝之歌、缺氧、泰拉瑞亚、怪物猎人荒野、赛博朋克2077、赛博朋克酒保行动、博德之门3）。\n\n"
                 "请按以下原则回答：\n"
                 "1. 先告知用户「这个游戏不在我的专业知识库中，以下信息基于我的训练数据，"
                 "可能不完全准确」。\n"
@@ -705,7 +708,7 @@ def build_messages(
 #  ask() — 非流式（兼容旧接口）
 # ══════════════════════════════════════════
 
-def ask(
+def ask_old(
     question: str,
     history: Optional[List[Dict[str, str]]] = None,
     model_name: Optional[str] = None,
@@ -781,7 +784,7 @@ def ask(
 from langchain_core.messages import AIMessageChunk
 
 
-async def ask_stream(
+async def ask_stream_old(
     question: str,
     history: Optional[List[Dict[str, str]]] = None,
     model_name: Optional[str] = None,
@@ -858,3 +861,69 @@ async def ask_stream(
     except Exception as e:
         logger.error(f"Agent 流式调用失败: {e}")
         yield "error", str(e)
+
+def _build_initial_state(question, history, model_name, verbose) -> dict:
+    """组装图的初始 state（两个入口共用）。"""
+    return {
+        "question": question.strip(),
+        "history": history,
+        "model_name": model_name,
+        "verbose": verbose,
+        "last_game": _LAST_GAME,
+        "last_game_confirmed": _LAST_GAME_CONFIRMED,
+    }
+
+def _writeback_game_state(result: dict):
+    """把图终态里的路由状态回写全局（过渡期机制）。"""
+    global _LAST_GAME, _LAST_GAME_CONFIRMED
+    _LAST_GAME = result.get("last_game")
+    _LAST_GAME_CONFIRMED = result.get("last_game_confirmed", False)
+
+
+def ask(question, history=None, model_name=None, verbose=False):
+    """多游戏 Agent 入口（非流式）。签名与旧版完全一致。"""
+    try:
+        result = get_graph().invoke(
+            _build_initial_state(question, history, model_name, verbose))
+    except Exception as e:
+        logger.error(f"Agent 调用失败: {e}")
+        return f"[查询出错] {e}"
+    _writeback_game_state(result)
+    return result.get("answer") or "（无回复）"
+
+async def ask_stream(question, history=None, model_name=None, verbose=False):
+    """流式入口。产出协议不变：("token"|"meta"|"error", data)。"""
+    final_state = {}
+    emitted_token = False
+    try:
+        # subgraphs=True：agent_node 内部的 create_react_agent 是子图，
+        # 不开这个开关其 LLM token 不会冒泡到外层流。
+        # 开启后每项变为 (namespace, mode, chunk) 三元组：
+        #   namespace == ()          → 父图（meta custom / 终态 values 在这里）
+        #   namespace 非空且 messages → 子图（agent）的 LLM token
+        async for namespace, mode, chunk in get_graph().astream(
+            _build_initial_state(question, history, model_name, verbose),
+            stream_mode=["custom", "messages", "values"],
+            subgraphs=True,
+        ):
+            if namespace == () and mode == "custom" and chunk.get("type") == "meta":
+                yield "meta", {k: v for k, v in chunk.items() if k != "type"}
+            elif mode == "messages":
+                msg_chunk, _metadata = chunk
+                # 只转发 LLM 生成的文本 chunk；工具结果（ToolMessage）也会
+                # 出现在 messages 流里，必须过滤掉，否则会泄到前端
+                if isinstance(msg_chunk, AIMessageChunk) and msg_chunk.content:
+                    emitted_token = True
+                    yield "token", msg_chunk.content
+            elif namespace == () and mode == "values":
+                final_state = chunk          # 父图每步全量 state，最后一份即终态
+    except Exception as e:
+        logger.error(f"Agent 流式调用失败: {e}")
+        yield "error", str(e)
+    finally:
+        if final_state:
+            _writeback_game_state(final_state)
+    # 菜单/报错路径不经过 LLM，没有任何 token——把终态 answer 补发为一个
+    # token，与旧版"菜单文本当单 token 吐出"的行为对齐
+    if not emitted_token and final_state.get("answer"):
+        yield "token", final_state["answer"]
