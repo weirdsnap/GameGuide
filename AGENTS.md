@@ -276,6 +276,12 @@ python scripts/eval/ragas_eval.py --game all --limit 5   # 报告输出到 evalu
      这是查询时扩展（`glossary.expand_query`），建完**不需要**重建向量库。
      英文 wiki + 中文提问的游戏（BG3/KCD2/BFV/MHW 等 en-only 模式）尤其需要——
      没有术语表时中文专名（如「库滕堡」）检索命中率会显著下降（KCD2 冒烟 2/3 MISS 的教训）。
+  4. **路由实体索引**：跑 `python scripts/tool/export_entities.py --game <game>` 生成
+     `games/<dir>/data/entities.txt`（合并 FAISS title + DB name + glossary 中文键），
+     让库里有名字的实体自动获得路由能力（`detect_game` 实体通道，
+     见 docs/ROUTING_ENTITY_INDEX_PLAN.md）。**entities.txt 要提交进 git**——
+     服务器无法自己导出（FAISS 不在 git），靠 pull 获得。
+     注意它是派生文件，重新采集/建库后要重跑 export 刷新。
 - 脚本入口必须先 `sys.path.insert(.../src)` 再 `import rag_agent`。反了会直接
   `ModuleNotFoundError`（`ingest_game.py`/`wiki.py` 曾踩过），
   `tests/test_script_entrypoints.py` 会从任意 cwd 跑 `--help` 冒烟。

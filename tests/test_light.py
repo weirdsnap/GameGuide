@@ -31,9 +31,11 @@ ROUTING_TESTS = [
     # (query_text, expected_game, description)
     ("空洞骑士螳螂爪怎么拿？",      "hollow_knight", "HK Chinese"),
     ("How to beat the Radiance?",     "hollow_knight", "HK English"),
-    # 以下两条不含游戏关键词 → 路由无法识别（当前行为如此，非 bug）
-    ("在哪里拿到螳螂爪",             None,            "HK Chinese (no game name, expected fail)"),
-    ("水晶之心怎么拿",               None,            "HK Crystal Heart (no game name, expected fail)"),
+    # 这两条不含游戏名，但「螳螂爪」「水晶之心」是 HK 独占实体，
+    # 2026-12-08 实体索引（docs/ROUTING_ENTITY_INDEX_PLAN.md）上线后
+    # 可识别——原先的「预期失败」被实体通道消灭。
+    ("在哪里拿到螳螂爪",             "hollow_knight", "HK Chinese (entity index)"),
+    ("水晶之心怎么拿",               "hollow_knight", "HK Crystal Heart (entity index)"),
     ("缺氧净水怎么造？",              "oni",           "ONI Chinese"),
     ("How to cool hydrogen in ONI?",  "oni",           "ONI English"),
     ("泰拉瑞亚克苏鲁之眼怎么召唤？",  "terraria",      "Terraria Chinese"),

@@ -1,6 +1,13 @@
 # 路由实体索引计划（ROUTING_ENTITY_INDEX_PLAN）
 
 > 2026-12-08 讨论结论。目标：消灭「手动补信号词」的被动循环，让新实体随数据管线自动获得路由能力。
+>
+> **状态（2026-12-08）：✅ 已实施**。`scripts/tool/export_entities.py`（导出）+
+> `src/rag_agent/entities.py`（运行时加载/匹配）+ `detect_game_detail` 实体通道。
+> 9 个游戏共 30,505 个实体词进 git。routing 回归 12/12（原 10/12 的两条
+> 「预期失败」被实体通道消灭）；冷启动实测：终焉光芒旅店/石匠公会/塞伦涅信徒
+> 等人工词表外的实体全部命中 BG3。测试 `tests/test_entities.py` 9 条。
+> §5 的 glossary 扩充（译名 variants 缺口：石匠工会/最后之光旅店）仍待办。
 
 ## 1. 根因（为什么手动补词不是事）
 

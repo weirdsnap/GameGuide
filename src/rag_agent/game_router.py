@@ -84,6 +84,18 @@ def detect_game_detail(query: str) -> Tuple[Optional[str], float, bool]:
             scores[game] = score
             exclusive_hits[game] = has_exclusive
 
+    # 3) 实体索引通道：采集/建库产物自动派生的实体词（docs/ROUTING_ENTITY_INDEX_PLAN.md），
+    #    消灭「手动补信号词」循环——库里有名字的实体自动获得路由能力。
+    #    命中独占实体与人工专有词同权（实体归属判定即游戏归属判定）。
+    #    索引缺失时静默空转，行为与旧逻辑完全一致。
+    try:
+        from rag_agent.entities import match_exclusive_entities
+        for game, terms in match_exclusive_entities(q).items():
+            scores[game] = scores.get(game, 0.0) + W_EXCLUSIVE * len(terms)
+            exclusive_hits[game] = True
+    except Exception:
+        pass
+
     if not scores:
         return None, 0, False
 
