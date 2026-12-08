@@ -115,6 +115,20 @@ loader 读 `config/progress/<game>.json`。加游戏只加 JSON。
 `anchors` 就是现在 `_ACT_ANCHORS` 的数据化，`explicit_patterns` 是
 `_EXPLICIT_PATTERNS` 的数据化。行为完全一致，只是从代码搬到配置。
 
+S3 补充的可选字段 `anchor_areas`（子集标注，不改进度行为）：
+
+```json
+"anchor_areas": { "2": ["最后之光旅店", "月出之塔"], "3": ["下城区"] }
+```
+
+锚点表一个词同时承担两种语义：进度证据（提到 → 抬 lo）与问句护栏的
+L1/L2 分类（§8）。扁平词表撑不起后者——BG3 锚点混有地名（旅店/铸造厂）
+与角色（戈塔什/奥林），不标注的话护栏只能整表归 L2，把「你到旅店了吗」
+这种安全问法也挡掉。`anchor_areas` 标出其中的地名子集供护栏当 L1
+（未提过也允许问，只承认此地存在）；其余锚点归 L2（禁止追问）。
+缺省为空 = 整表 L2，与旧行为一致。schema 契约校验它是对应 rank
+`anchors` 的子集，防两处词表漂移。
+
 ### 4.2 dag 模型
 
 ```json
@@ -375,8 +389,9 @@ S2 的锚点版当天能让丝之歌从「零防线」变成「有防线」。
    - 历史无 Citadel，候选问句「你进过 Citadel 了吗」→ 允许（L1 换精度）；
    - 候选问句「XXX 死了没有」→ 一律拒绝（槽位限制）；
    - 候选问句里出现用户未提过的 L2 名词 → 拒绝。
-   实现口径补充：L1 地名只认 dag areas 与 DB 的 areas/locations/maps 表；
-   chain 锚点混有角色名，保守归 L2。prompt 接线走 `GUARD_PROMPT_NOTE`
+   实现口径补充：L1 地名认 dag areas、DB 的 areas/locations/maps 表、
+   chain 的 `anchor_areas` 子集（§4.1）；chain 其余锚点（角色/实体）归 L2。
+   prompt 接线走 `GUARD_PROMPT_NOTE`
    （game_router.build_common_rules，仅 act/chapter/ability 轴注入）。
 4. **线上指标**：`turn_record` 已有 `progress_level` / `progress_source`，
    S2 之后加 `progress_hi` 与 `evidence_kind`；丝之歌轮次的 `spoiler_hits`

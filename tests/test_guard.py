@@ -94,14 +94,19 @@ def test_real_silksong_vocab_dag来源():
     assert "lace" in v.restricted or len(v.restricted) > 0
 
 
-def test_real_bg3_vocab_chain锚点归L2():
-    """BG3：chain 锚点混有角色名，保守全部归 L2（不当 L1 地名豁免）。"""
+def test_real_bg3_vocab_anchor_areas子集进L1():
+    """BG3：anchor_areas 标注的地名进 L1，未标注的角色锚点仍归 L2。"""
     v = build_vocab("baldurs_gate3")
-    assert "最后之光旅店" in v.restricted
-    assert "戈塔什" in v.restricted
-    # 归 L2 的实战含义：未提过就问旅店也算越界——宁严勿漏
+    assert "最后之光旅店" in v.areas          # anchor_areas 标的地名
+    assert "月出之塔" in v.areas
+    assert "戈塔什" in v.restricted           # 角色锚点保持 L2
+    assert "凯瑟里克" in v.restricted
+    # L1 的实战含义：未提过旅店也允许问「你到旅店了吗」（只承认此地存在）
     r = check_question("你到最后之光旅店了吗", _hist("刚开始玩"), vocab=v)
-    assert not r.allowed
+    assert r.allowed
+    # L2 角色依旧挡
+    r2 = check_question("戈塔什最后死了吗", _hist("刚开始玩"), vocab=v)
+    assert not r2.allowed
 
 
 def test_real_hk_vocab_db来源():

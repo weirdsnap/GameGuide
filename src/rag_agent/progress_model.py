@@ -40,6 +40,14 @@ class ChainModel:
             re.compile(p, re.IGNORECASE)
             for p in data.get("explicit_patterns", ())
         )
+        # anchor_areas（S3 补充，可选）：anchors 里属于「地名」的子集，按 rank 标注。
+        # 进度推断不用它（anchors 扁平表照旧），只有问句护栏拿它当 L1 地名
+        # （未提过也允许「你到 X 了吗」）；其余锚点（角色/任务/实体）归 L2。
+        # 缺省为空 = 整表 L2，与旧行为一致（宁严勿漏）。
+        self.anchor_areas: Dict[int, Tuple[str, ...]] = {
+            int(rank): tuple(words)
+            for rank, words in data.get("anchor_areas", {}).items()
+        }
         self.reviewed: bool = bool(data.get("reviewed", False))
         self.source_path: Path = source_path
 

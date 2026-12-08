@@ -97,6 +97,28 @@ def test_chain_model(path: Path):
     for pattern in model.get("explicit_patterns", []):
         re.compile(pattern)  # 正则必须能编译
 
+    # anchor_areas（可选，S3 问句护栏的地名子集）：rank 合法、词必须已在
+    # 对应 rank 的 anchors 里（子集约束，防止两处词表漂移）、不跨 rank 重复。
+    anchor_areas = model.get("anchor_areas", {})
+    assert isinstance(anchor_areas, dict), f"{path.name} anchor_areas 必须是对象"
+    seen_areas: dict[str, str] = {}
+    for raw_rank, terms in anchor_areas.items():
+        assert str(raw_rank).isdigit(), f"{path.name} anchor_areas rank 非法：{raw_rank}"
+        rank = int(raw_rank)
+        assert 1 <= rank <= max_rank, f"{path.name} anchor_areas rank {rank} 越界"
+        anchor_set = {t.strip().lower() for t in anchors.get(str(raw_rank), [])}
+        assert isinstance(terms, list) and terms, (
+            f"{path.name} anchor_areas rank {raw_rank} 列表为空")
+        for term in terms:
+            key = term.strip().lower()
+            assert key in anchor_set, (
+                f"{path.name} anchor_areas 的 {term!r} 不在 rank {raw_rank} 的 anchors 里"
+            )
+            assert key not in seen_areas or seen_areas[key] == raw_rank, (
+                f"{path.name} anchor_areas {term!r} 跨 rank 重复"
+            )
+            seen_areas[key] = raw_rank
+
 
 @pytest.mark.parametrize("path", MODEL_FILES, ids=_test_ids)
 def test_dag_model(path: Path):

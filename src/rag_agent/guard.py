@@ -6,8 +6,9 @@
   的话里出现过；检查词表来自我们自己维护的数据（进度配置 + DB name 列），
   精确、无歧义、可写契约测试。
 - **例外（§8.4 L1 有条件级）**：地名未提过也允许（「你进过 X 了吗」只承认
-  这个地方存在）。L1 地名只认 dag areas 与 DB 的 areas/locations/maps 表；
-  chain 锚点混有角色名（戈塔什/奥林），保守全部归入 L2，宁严勿漏。
+  这个地方存在）。L1 地名认 dag areas、DB 的 areas/locations/maps 表、
+  chain 配置的 `anchor_areas` 子集（锚点表混有角色名，必须靠这个显式
+  子集标出地名，缺省整表归 L2，宁严勿漏）。
 - **槽位限制（§8.2）**：L2+ 专名（角色/Boss/任务/能力）未提过一律拒绝。
   「XXX 死了吗」「你打过 XX 第二场了吗」这类问句泄露的是剧情结构
   （X 有死亡线、她有多场战斗），结构性禁止，不靠词表漏不漏。
@@ -58,15 +59,22 @@ def build_vocab(game: str) -> GuardVocab:
 
     数据源（缺哪个跳哪个，不全就退化，不报错）：
       L1 地名   ← dag areas（name+aliases）+ DB areas/locations/maps 的 name 列
-      L2+ 专名  ← chain 锚点 + dag abilities + DB 其余表的 name 列
+                  + chain 的 anchor_areas 子集
+      L2+ 专名  ← chain 其余锚点 + dag abilities + DB 其余表的 name 列
     """
     areas: set = set()
     restricted: set = set()
 
     chain = load_chain_model(game)
     if chain is not None:
-        for words in chain.anchors.values():
-            restricted.update(w.lower() for w in words if len(w) >= 2)
+        # anchor_areas 子集是地名（L1，未提可问）；其余锚点（角色/任务/实体）
+        # 归 L2（§8.2 槽位限制）。
+        l1 = {w.lower() for words in chain.anchor_areas.values()
+              for w in words if len(w) >= 2}
+        areas |= l1
+        restricted.update(
+            w.lower() for words in chain.anchors.values()
+            for w in words if len(w) >= 2 and w.lower() not in l1)
 
     dag = load_dag_model(game)
     if dag is not None:

@@ -20,6 +20,18 @@
     "第\\s*([一二三123])\\s*[章幕]",
     "\\bact\\s*([123一二三])\\b"
   ],
+  "anchor_areas": {
+    "2": [
+      "最后之光旅店", "月出之塔", "大陵墓", "莎尔的试炼",
+      "石匠工会", "mason's guild", "grand mausoleum", "gauntlet of shar",
+      "moonrise towers"
+    ],
+    "3": [
+      "下城区", "利文顿", "钢铁卫士铸造厂",
+      "lower city", "rivington", "steel watch foundry"
+    ]
+  },
+  "_anchor_areas_notes": "S3 问句护栏用的地名子集（PROGRESS_AXIS_DESIGN §8.4 L1）。anchors 中未列入的是角色/实体（凯瑟里克/戈塔什/奥林/主脑/暗夜之歌/塞伦涅），归 L2 禁止追问。莎尔的试炼（Gauntlet of Shar）是地城地点，归 L1。",
   "reviewed": true,
   "_source": "从 src/rag_agent/progress.py 的 _EXPLICIT_PATTERNS / _ACT_ANCHORS（2026-11-27 版本）原样搬出，严格行为等价",
   "_notes": "草案 docs/progress_drafts/baldurs_gate3.chain.json 里补过第一章锚点（含「地表」泛词），S1 未纳入：substring 匹配下「地表最强武器」这类话会把进度误钉到第一章，违反「宁少勿多」口径。第一章锚点是否加入列为待裁决（PROGRESS_AXIS_DESIGN.md §13）。"
