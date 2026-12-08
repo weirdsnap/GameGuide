@@ -7,7 +7,16 @@
 > 9 个游戏共 30,505 个实体词进 git。routing 回归 12/12（原 10/12 的两条
 > 「预期失败」被实体通道消灭）；冷启动实测：终焉光芒旅店/石匠公会/塞伦涅信徒
 > 等人工词表外的实体全部命中 BG3。测试 `tests/test_entities.py` 9 条。
-> §5 的 glossary 扩充（译名 variants 缺口：石匠工会/最后之光旅店）仍待办。
+>
+> **语义通道（同日晚追加，用户拍板「信号词放进 RAG 的 key」）**：
+> `entities_vec.npz`（30,505 词 float16 向量，进 git）+ `match_semantic_entities`
+> （向量召回 top50 + 公共子串≥2 过滤 + 通用词根黑名单 + 独占过滤）→ 弱信号
+> （W_GENERIC、exclusive=False）。实测：石匠工会→石匠公会（0.828 top1）、
+> 最后之光旅店→终焉光芒旅店（0.933 top1）；三道防线消灭「怎么加点→黏手东多
+> (0.937)」「boss怎么打→bosses(0.911)」类误伤。测试 `tests/test_semantic_entities.py`。
+> §5 的 glossary 扩充（译名 variants）已被语义通道替代——变体在向量空间
+> 天然接近，无需维护 variants 表。单字错别字（塞伦捏/螳螂抓）在向量空间
+> 也不够近，由人工 signals 覆盖，后续可加字符模糊第三路。
 
 ## 1. 根因（为什么手动补词不是事）
 

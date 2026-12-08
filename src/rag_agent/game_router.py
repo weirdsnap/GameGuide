@@ -96,6 +96,22 @@ def detect_game_detail(query: str) -> Tuple[Optional[str], float, bool]:
     except Exception:
         pass
 
+    # 4) 语义实体通道（弱信号兜底）：向量召回+字符校验，救译名变体
+    #    （石匠工会→石匠公会、最后之光旅店→终焉光芒旅店，实测 top1 命中）。
+    #    **只在人工 signals + 词面实体都无果时加分**（兜底定位）：否则弱信号
+    #    会稀释强信号 conf（破坏 SWITCH_TH 切换判定——「空洞骑士」实测 conf
+    #    被摊到 0.6 以下），或把 generic 单候选搅成多候选（破坏 GEN_ONLY 定向）。
+    #    只给 W_GENERIC 且不设 exclusive——能救冷启动定向（GEN_ONLY_CAP 0.35
+    #    ≥ DETECT_TH），但不构成切换证据，拉不走已确认会话。
+    #    向量索引缺失时静默空转。
+    if not scores:
+        try:
+            from rag_agent.entities import match_semantic_entities
+            for game, terms in match_semantic_entities(q).items():
+                scores[game] = scores.get(game, 0.0) + W_GENERIC * len(terms)
+        except Exception:
+            pass
+
     if not scores:
         return None, 0, False
 

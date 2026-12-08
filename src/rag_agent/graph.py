@@ -173,11 +173,12 @@ def detect_game_node(state) -> dict:
 
     # 决策顺序（切换权交给用户，见 docs/ROUTING_FINDINGS.md 建议 A-D）：
     #   1. 明确点名已知游戏：专有命中且过 SWITCH_TH 才允许跨游戏切换
-    #   2. 明确切换意图 → 切换菜单
-    #   3. 明确点名外部游戏 → LLM 兜底并清空上下文
-    #   4. 有历史且上轮游戏已确认 → 无条件沿用，不再被泛游戏用语打断
-    #   5. 有历史但推不出游戏 → LLM 带历史兜底（不打断会话）
-    #   6. 无历史也推不出 → 新菜单（菜单只留给空历史）
+    #   2. 非外部游戏场景的游戏命中（通用词/语义弱信号点名外部游戏时跳过）→ 沿用
+    #   3. 明确切换意图 → 切换菜单
+    #   4. 明确点名外部游戏 → LLM 兜底并清空上下文
+    #   5. 有历史且上轮游戏已确认 → 无条件沿用，不再被泛游戏用语打断
+    #   6. 有历史但推不出游戏 → LLM 带历史兜底（不打断会话）
+    #   7. 无历史也推不出 → 新菜单（菜单只留给空历史）
     if game_key and last_game and last_game_confirmed and game_key != last_game:
         # 通用词（护符/灵魂/法术）不能单独推翻已确认的会话：
         # 只有专有命中（游戏名/角色/地名）且过门槛才切；否则静默沿用。
@@ -186,7 +187,11 @@ def detect_game_node(state) -> dict:
             last_game, last_game_confirmed = game_key, True
         else:
             game_key = last_game
-    elif game_key:
+    elif game_key and (exclusive or not _names_external_game(q)):
+        # 非独占命中（通用词/语义弱信号）在点名外部游戏时不予采信：
+        # 「原神的深渊怎么打」会被语义通道拽到「深渊召唤者」(BG3 实体)，
+        # 但用户明说了原神——外部游戏兜底必须优先（test_external_game_clears_context）。
+        # exclusive 命中（游戏名/专有词）不受影响，照旧直接采信。
         last_game, last_game_confirmed = game_key, True
     elif is_switch_query(q):
         return {

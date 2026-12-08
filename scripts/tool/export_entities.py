@@ -112,9 +112,44 @@ def export_one(game_key: str, cfg: dict) -> Path:
     return out
 
 
+def export_vectors() -> Path:
+    """把全部游戏的 entities.txt 合并 embed 成全局向量索引
+    （data/entities_vec.npz，float16 压缩，进 git 服务器 pull 即用）。
+
+    语义路由用：译名变体（石匠工会→石匠公会）在向量空间天然接近，
+    无需维护 variants 表。服务器跑不动 fastembed，所以文件必须进 git。
+    """
+    import numpy as np
+    from rag_agent.vectorstore import get_embeddings
+
+    terms, games = [], []
+    for key in sorted(GAME_REGISTRY):
+        cfg = GAME_REGISTRY[key]
+        p = ROOT / "games" / cfg["dir"] / "data" / "entities.txt"
+        if not p.is_file():
+            continue
+        for line in p.read_text(encoding="utf-8").splitlines():
+            t = line.strip()
+            if t:
+                terms.append(t)
+                games.append(key)
+
+    print(f"共 {len(terms)} 个实体词，开始 embed（fastembed 本地推理）...")
+    emb = get_embeddings()
+    vecs = np.array(emb.embed_documents(terms), dtype=np.float16)
+    out = ROOT / "data" / "entities_vec.npz"
+    np.savez_compressed(out, terms=np.array(terms), games=np.array(games),
+                        vecs=vecs)
+    print(f"✅ 向量索引 → {out.relative_to(ROOT)} "
+          f"({out.stat().st_size/1e6:.1f}MB, {len(terms)} 词)")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", default="all")
+    ap.add_argument("--vectors", action="store_true",
+                    help="额外生成全局向量索引 entities_vec.npz")
     args = ap.parse_args()
 
     games = sorted(GAME_REGISTRY) if args.game == "all" else [args.game]
@@ -124,6 +159,9 @@ def main():
             print(f"跳过未知游戏 {g}")
             continue
         export_one(g, cfg)
+
+    if args.vectors:
+        export_vectors()
 
 
 if __name__ == "__main__":
