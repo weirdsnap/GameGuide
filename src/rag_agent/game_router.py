@@ -213,6 +213,13 @@ def build_common_rules(game_key: Optional[str] = None) -> str:
                            "进度是硬上界；未报进度时不追问，按问题所指作答。")
         # axis == "none"：进度不敏感，不追问
 
+    # S3 问句护栏（PROGRESS_AXIS_DESIGN §8）：只有进度敏感的游戏才需要约束
+    # 「追问进度的问法」；none 轴游戏没有进度概念，不注入。
+    if game_key and AVAILABLE_GAMES.get(game_key, {}).get("spoiler_axis") in (
+            "act", "chapter", "ability"):
+        from rag_agent.guard import GUARD_PROMPT_NOTE
+        axis_prompt = (axis_prompt + "\n" if axis_prompt else "") + GUARD_PROMPT_NOTE
+
     return f"""
 ## 回答规则
 - 用中文回答。游戏中的道具、技能、地点、角色等专有名词使用「中文（英文）」格式

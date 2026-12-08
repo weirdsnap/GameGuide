@@ -353,7 +353,7 @@ U_terms = 从历史 user 消息里匹配到的已知专名 ∪ 通用白名单�
 | S0 | 本文件 + 数据 schema + 草案数据 + schema 校验测试 | 无 | **服务器侧（已完成）** |
 | S1 | `config/progress/` 落地，ChainModel 接线，替换 `progress.py` 的硬编码锚点（BG3 行为不变） | S0 | **Mac（已完成 2026-11-27）** |
 | S2 | DagModel + 证据抽取（含 reverse）+ 丝之歌锚点版（`reviewed:false`，只抬 lo） | S1 | **Mac（已完成 2026-11-27）** |
-| S3 | 问句护栏 `guard.py` 接线（槽位限制 + 专名子集检查） | S1 | Mac |
+| S3 | 问句护栏 `guard.py` 接线（槽位限制 + 专名子集检查） | S1 | **Mac（已完成 2026-12-08）** |
 | S4 | 丝之歌 DAG 数据校齐（`reviewed:true`），启用可达集剪枝 | S2 + 数据 | Mac（数据）+ 服务器（校对工具） |
 | S5 | 检索侧区域 → act 反查（替代 chunk 打标） | S2 / S4 | Mac 实现 + 服务器验证线上泄漏率 |
 
@@ -371,10 +371,13 @@ S2 的锚点版当天能让丝之歌从「零防线」变成「有防线」。
    - 「我在 Marrow」→ `lo` ≥ marrow 的 act；
    - 历史里两条都有 → 以时间更新者为准；
    - 用户明说「我重开了」→ `lo` 归零。
-3. **问句护栏契约**（S3 后补）：
+3. **问句护栏契约**（S3 已落地，`tests/test_guard.py`）：
    - 历史无 Citadel，候选问句「你进过 Citadel 了吗」→ 允许（L1 换精度）；
    - 候选问句「XXX 死了没有」→ 一律拒绝（槽位限制）；
    - 候选问句里出现用户未提过的 L2 名词 → 拒绝。
+   实现口径补充：L1 地名只认 dag areas 与 DB 的 areas/locations/maps 表；
+   chain 锚点混有角色名，保守归 L2。prompt 接线走 `GUARD_PROMPT_NOTE`
+   （game_router.build_common_rules，仅 act/chapter/ability 轴注入）。
 4. **线上指标**：`turn_record` 已有 `progress_level` / `progress_source`，
    S2 之后加 `progress_hi` 与 `evidence_kind`；丝之歌轮次的 `spoiler_hits`
    命中率应下降，`progress_source=inferred` 的占比应上升。
