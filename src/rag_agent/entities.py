@@ -69,6 +69,9 @@ def match_exclusive_entities(query: str) -> dict:
 # 「boss怎么打→bosses」「武器推荐→灵体武器」这类通用概念误伤，跳过。
 # 「游戏/骑士」是 2026-12-08 实测踩出的漏网词根：「换个游戏」「这游戏怎么玩」
 # 靠公共子串「游戏」误命中实体词；「空洞骑士」靠「骑士」给 BG3 加分稀释 conf。
+# 「击败」同日扫出：「击败和弦团长」靠公共子串「击败」误命中 BG3 任务实体
+# 「击败地精」——击败是动词前缀不是实体信号。任务名里含「击败X」的完整
+# 公共子串（≥4 字）不受影响，只挡公共部分恰好是「击败」的命中。
 # 注意不放地点类词根（旅店/酒馆——它们是实体名的核心部分，黑名单会误杀
 # 「终焉光芒旅店」这类正确命中）。
 _SEMANTIC_STOP_ROOTS = {
@@ -76,7 +79,7 @@ _SEMANTIC_STOP_ROOTS = {
     "quest", "quests", "skill", "skills", "npc", "enemy", "enemies",
     "character", "characters", "map", "maps",
     "武器", "装备", "法术", "任务", "技能", "物品", "敌人", "角色", "地图", "加点",
-    "游戏", "骑士", "法师", "战士", "牧师", "猎人", "首领", "勇士",
+    "游戏", "骑士", "法师", "战士", "牧师", "猎人", "首领", "勇士", "击败",
 }
 
 
@@ -135,6 +138,11 @@ def match_semantic_entities(query: str, top_n: int = 50,
       2. 通用词根黑名单——「boss怎么打→bosses(0.911)」「武器推荐→灵体武器(0.905)」
          这类公共部分只是通用概念词根的跳过；
       3. 独占过滤——与词面通道同一口径，跨游戏词不定向。
+      4. 共享长度剪枝——多游戏命中时按「最长公共子串」裁证据弱的游戏：
+         「暗夜之歌在哪接」实测命中 BG3 3 词（共享 4 字「暗夜之歌」）+
+         terraria 2 词（只共享 2 字「暗夜」），证据强弱分明，若按
+         detect 的「多游戏+纯通用词→None」一刀切就误杀了真命中。
+         只裁严格弱于胜者的游戏，并列保留（交给 detect 的打架规则判 None）。
     只应作弱信号使用（detect 侧给 W_GENERIC、exclusive=False）：向量相似
     是模糊证据，能救冷启动定向，但不构成跨游戏切换证据。
     索引/模型不可用时静默返回空。
@@ -156,6 +164,7 @@ def match_semantic_entities(query: str, top_n: int = 50,
 
     top = np.argsort(-sims)[:top_n]
     hits: dict = {}
+    best_cs: dict = {}   # 防线 4：每个游戏的最长公共子串长度
     q = query.lower()
     for i in top:
         if float(sims[i]) < min_cos:
@@ -177,6 +186,10 @@ def match_semantic_entities(query: str, top_n: int = 50,
         if len(lst) >= max_per_game:
             continue
         lst.append(str(terms[i]))
+        best_cs[game] = max(best_cs.get(game, 0), cs)
+    if len(hits) > 1:
+        winner = max(best_cs.values())
+        hits = {g: t for g, t in hits.items() if best_cs[g] == winner}
     return hits
 
 

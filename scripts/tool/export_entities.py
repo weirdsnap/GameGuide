@@ -5,7 +5,8 @@
   2. SQLite DB 各表 name 列（有 DB 的游戏；BG3 无 DB 自动跳过）
   3. glossary 的 name_zh + variants（有术语表的游戏，中文实体唯一来源）
 
-过滤：≥2 字、排除游戏名/别名、排除 GENERIC_SIGNALS 通用词、排除纯标点数字。
+过滤：≥2 字、排除游戏名/别名、排除 GENERIC_SIGNALS 通用词、排除 _GENERIC_TERMS、
+排除纯标点数字。
 独占性（跨游戏撞词黑名单）不在此处理——运行时由 rag_agent.entities 动态计算，
 新增游戏无需重跑老游戏。
 
@@ -27,6 +28,20 @@ load_dotenv()  # 必须在 rag_agent 导入前（HF_* 环境变量生效）
 
 from rag_agent.game_registry import GAME_REGISTRY  # noqa: E402
 from rag_agent.game_router import GENERIC_SIGNALS  # noqa: E402
+
+# 通用页面/类别名词黑名单（2026-12-08 真实查询扫出）：wiki 分类页或 DB 里
+# 的通用概念词混进索引后，词面独占通道给 W_EXCLUSIVE=1.0 硬证据——
+# 「新手武器推荐」「这个boss打不过」会被 terraria 的「武器」「boss」拽走。
+# 这些词没有路由价值（泛指概念，任何游戏都可能有），导出时剔除。
+# 与 entities.py 的 _SEMANTIC_STOP_ROOTS 语义通道黑名单是两个层面：
+# 这里是「词面通道的词源清洗」，那里是「公共子串词根过滤」，别合并。
+_GENERIC_TERMS = {
+    "武器", "武器列表", "装备", "护甲", "防具", "饰品", "道具", "物品", "物品列表",
+    "技能", "法术", "怪物", "敌人", "任务", "地图", "角色", "职业", "攻略", "新手",
+    "指南", "boss", "bosses", "weapon", "weapons", "armor", "armour", "item", "items",
+    "quest", "quests", "skill", "skills", "npc", "enemy", "enemies",
+    "character", "characters", "map", "maps",
+}
 
 
 def _titles_from_faiss(vs_dir: Path) -> set:
@@ -96,6 +111,7 @@ def export_one(game_key: str, cfg: dict) -> Path:
             excluded.add(cfg[part].strip().lower())
     excluded |= {str(a).strip().lower() for a in cfg.get("aliases", [])}
     excluded |= {s.lower() for s in GENERIC_SIGNALS}
+    excluded |= _GENERIC_TERMS
     excluded.discard("")
 
     clean = set()
