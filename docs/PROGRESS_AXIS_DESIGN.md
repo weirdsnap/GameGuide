@@ -368,7 +368,7 @@ U_terms = 从历史 user 消息里匹配到的已知专名 ∪ 通用白名单�
 | S1 | `config/progress/` 落地，ChainModel 接线，替换 `progress.py` 的硬编码锚点（BG3 行为不变） | S0 | **Mac（已完成 2026-11-27）** |
 | S2 | DagModel + 证据抽取（含 reverse）+ 丝之歌锚点版（`reviewed:false`，只抬 lo） | S1 | **Mac（已完成 2026-11-27）** |
 | S3 | 问句护栏 `guard.py` 接线（槽位限制 + 专名子集检查） | S1 | **Mac（已完成 2026-12-08）** |
-| S4 | 丝之歌 DAG 数据校齐（`reviewed:true`），启用可达集剪枝 | S2 + 数据 | Mac（数据）+ 服务器（校对工具） |
+| S4 | 丝之歌 DAG 数据校齐（`reviewed:true`），启用可达集剪枝 | S2 + 数据 | **Mac（已完成 2026-12-09）** |
 | S5 | 检索侧区域 → act 反查（替代 chunk 打标） | S2 / S4 | Mac 实现 + 服务器验证线上泄漏率 |
 
 S1 单独上线就有收益：行为等价但去掉了硬编码，为后续铺路。
@@ -396,6 +396,26 @@ S2 的锚点版当天能让丝之歌从「零防线」变成「有防线」。
 4. **线上指标**：`turn_record` 已有 `progress_level` / `progress_source`，
    S2 之后加 `progress_hi` 与 `evidence_kind`；丝之歌轮次的 `spoiler_hits`
    命中率应下降，`progress_source=inferred` 的占比应上升。
+
+## 11.5 S4 落地口径（2026-12-09）
+
+代码侧：
+- `evidence.py` 补全 §5.2 两条合并规则：同一区域按文本顺序只留最后一次
+  归类（冲突以更新者为准）；命中「重开/新周目/二周目」类说法时清空此前
+  证据（`_RESET_PATTERN`）。
+- `DagModel.bound` 实现 reviewed:true 的 hi 剪枝：`hi = min(not_reached
+  的 act) - 1`，钳到 `hi >= lo`；`Progress` 加 `hi` 字段，渲染按
+  §7「可能已到第 hi 幕」区间模板，作答仍只用 lo 当硬上界。
+- §11.2 行为契约全部落地为 `tests/test_progress_dag.py` 的 S4 用例。
+
+数据侧（`config/progress/silksong.dag.json`，16 区域 reviewed:true）：
+- act 逐条带 `_source`：wiki 原句（Blasted Steps/Far Fields/Abyss/
+  Verdania/Hunter's March）或进程链推断（注明推断路径）。
+- 修正：the-mists act 2 → act 1（Phantom 是进 Act 2 的 boss 之一，
+  该区域 Act 1 可到，wiki 原句）；新增 verdania（act 3，wiki 原句）。
+- 边只写有 wiki 原句或开局链确证的 5 条；可达集 BFS 不进 lo/hi 公式，
+  边校不准不如不填（§12）。abilities 继续留空（ability_gain 证据类型
+  未实现，不超前填数据）；Bellhart 等 wiki 无页区域暂不收录。
 
 ## 12. 风险与明确不做的事
 

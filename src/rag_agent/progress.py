@@ -22,7 +22,12 @@ from rag_agent.progress_model import load_chain_model, load_dag_model
 
 @dataclass(frozen=True)
 class Progress:
-    """某一轮的进度快照。axis=none 时 level 恒为 None。"""
+    """某一轮的进度快照。axis=none 时 level 恒为 None。
+
+    level 等价于设计文档的 lo（已确认到达的最深层）；hi 是「已确认没到的
+    最浅层减一」（§5.3），只在 dag reviewed:true 下与 level 不同，其余
+    情况 hi == level。作答用 level 当硬上界，hi 只用于区间渲染。
+    """
 
     game: str
     axis: str
@@ -31,6 +36,7 @@ class Progress:
     evidence: tuple[str, ...] = ()
     axis_label: str = "章"        # S2：dag 模型用「幕」，chain 仍是「章」
     not_reached: tuple[str, ...] = ()  # reverse 证据（§5.1「怎么去 X」）
+    hi: Optional[int] = None      # S4：dag reviewed:true 的剪枝上界
 
     @property
     def known(self) -> bool:
@@ -142,7 +148,7 @@ def _infer_dag(game: str, axis: str, question: str,
                         not_reached=bound.not_reached)
     return Progress(game=game, axis=axis, level=bound.lo, source=bound.source,
                     evidence=bound.evidence[:5], axis_label=model.axis_label,
-                    not_reached=bound.not_reached)
+                    not_reached=bound.not_reached, hi=bound.hi)
 
 
 def progress_prompt_note(progress: Progress) -> str:
@@ -170,9 +176,15 @@ def progress_prompt_note(progress: Progress) -> str:
         "——这些地点的具体内容按占位提示处理，不主动展开。"
         if progress.not_reached else ""
     )
+    # S4：hi > level 时按区间渲染（§7「，可能已到 {hi}」）——lo 是已确认的
+    # 下界，[lo, hi] 之间是「没确认但可能到了」，作答仍只用 lo 当硬上界。
+    span = ""
+    if progress.hi is not None and progress.level is not None \
+            and progress.hi > progress.level:
+        span = f"，可能已到第 {progress.hi} {label}"
     return (
         "\n\n## 用户进度（系统注入，优先级高于历史）\n"
-        f"- 当前进度 = 第 {progress.level} {label}"
+        f"- 当前进度 = 第 {progress.level} {label}{span}"
         f"（Act {progress.level}，依据：{evidence}）。\n"
         "- 这是硬上界：不得正向描述第 "
         f"{progress.level} {label}之后的地点、任务、敌人或结局；"

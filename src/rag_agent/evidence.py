@@ -11,10 +11,17 @@
   howto_at           「X 怎么打 / X 在哪拿 / 怎么过 X」（问怎么打说明已碰上）
   reverse            「怎么去 X / X 在哪 / X 怎么进」（= 还没到过 X）
   mention_only       「X 是什么 / 有什么用」——不抬 lo，忽略
-  ability_gain / boss_kill：锚点版没建模 abilities/bosses，S4 补。
+  ability_gain / boss_kill：锚点版没建模 abilities/bosses，后续补。
 
 一个词的多个说法优先级：arrival > howto_at > reverse > mention_only，
 同一文本里一个词只归一类（「圣堡在哪拿」按 howto_at，不会误记 reverse）。
+
+§5.2 合并规则的实现口径（S4 补全）：
+  - 冲突以更新者为准（§5.2-5）：同一区域按文本顺序只保留**最后一次**
+    归类——先「怎么去圣堡」后「我到圣堡了」→ 圣堡只算到达，不留 not_reached；
+    反过来先到达后问「怎么去」→ 以更新的 reverse 为准。
+  - 明说重开即重置（§5.2-1）：user 文本命中「重开/新周目/二周目」类说法时，
+    清空该条之前累积的全部证据（该条自身及其后的仍参与）。
 """
 
 from __future__ import annotations
@@ -120,46 +127,60 @@ def _iter_user_texts(history: Optional[Iterable[dict]]) -> Iterable[str]:
             yield content
 
 
+# 明说重开/新周目 → 此前证据全部作废（§5.2-1）。只收确定的重置说法，
+# 「再战」「重打某个 boss」这类局部重来不算（要求与「周目/档/开局」共现或
+# 直接说重开）。
+_RESET_PATTERN = re.compile(
+    r"重开|重新开|新周目|二周目|三周目|多周目|开新档|新开档|重新开始|"
+    r"new\s*game|ng\+", re.IGNORECASE)
+
+
 def extract_evidence(question: str, history: Optional[Iterable[dict]],
                      model) -> Evidence:
     """从 question + user history 抽取进度证据（§5）。
 
     model 只需提供 evidence_targets()（dag 词表）与 explicit_patterns；
     不含任何游戏特定分支（§6 硬约束：游戏差异全在数据里）。
+
+    合并：同一区域按文本顺序只保留最后一次归类（§5.2-5）；命中重置说法
+    时清空此前证据（§5.2-1）；question 在 history 之后处理，天然最新。
     """
     targets = model.evidence_targets()
-    lo_facts: list = []
-    not_reached: list = []
+    # 每区域的最终归类：aid → (act, term, kind, 区域标准名, source)
+    verdicts: dict = {}
+    explicit_facts: list = []       # (act, term, "explicit_progress")，reset 时一起清
     latest_source = "none"
 
-    # question 在后处理，优先级高于 history（§5.2-5「以更新的那条为准」）
     for source, texts in (("history", _iter_user_texts(history)),
                           ("question", [question or ""])):
         for text in texts:
             if not text:
                 continue
+            if _RESET_PATTERN.search(text):
+                verdicts.clear()
+                explicit_facts.clear()
             hit = False
             for act, term in _explicit_acts(text, model):
-                lo_facts.append((act, term, "explicit_progress"))
+                explicit_facts.append((act, term, "explicit_progress"))
                 hit = True
             for aid, act, terms in targets:
                 if act is None:
                     continue  # 未校对的区域不参与推断（§4.2 act 可为 null）
                 for term in terms:
                     kind = _classify_term(text, term)
-                    if kind in ("arrival", "howto_at"):
-                        lo_facts.append((act, term, kind))
+                    if kind in ("arrival", "howto_at", "reverse"):
+                        verdicts[aid] = (act, term, kind,
+                                         model.areas[aid]["name"], source)
                         hit = True
                         break  # 同一区域一个文本只记一条
-                    elif kind == "reverse":
-                        name = model.areas[aid]["name"]
-                        if name not in not_reached:
-                            not_reached.append(name)
-                        hit = True
-                        break
             if hit:
                 latest_source = source
 
+    lo_facts = [(act, term, kind) for act, term, kind, _n, _s in
+                verdicts.values() if kind in ("arrival", "howto_at")]
+    lo_facts += explicit_facts
+    not_reached = tuple(dict.fromkeys(
+        name for _a, _t, kind, name, _s in verdicts.values() if kind == "reverse"))
     return Evidence(lo_facts=tuple(lo_facts),
-                    not_reached=tuple(not_reached),
+                    not_reached=not_reached,
                     source=latest_source)

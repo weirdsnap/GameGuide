@@ -142,18 +142,30 @@ class DagModel:
 
         lo_facts: [(act, 命中词)] 抬 lo 的正向证据（arrival/howto/explicit）。
         not_reached: [区域名] reverse 证据（§5.1「怎么去 X」）。
-        reviewed:false：只用正向证据抬 lo；not_reached 留档渲染但不剪 hi。
+        reviewed:false：只用正向证据抬 lo；not_reached 留档渲染但不剪 hi
+        （§4.2：未校对数据不许把用户限死在错误的层）。
+        reviewed:true（S4）：启用 hi 剪枝——hi = min(not_reached 的 act) - 1，
+        即「已确认没到的最浅层减一」（§5.3）；无 reverse 证据或算出 hi < lo
+        时回落 hi = lo。
         """
         lo = max((act for act, _t in lo_facts), default=None)
-        # 留档的 not_reached 只保留确实「比 lo 深」的区域名，浅于 lo 的
-        # 反向证据无信息量（用户都到了更深的地方，「怎么去浅区」不算反向）。
         nr = tuple(n for n in not_reached)
         if lo is None:
+            # 没有正向证据时 hi 也没有意义（「只问了怎么去 X」不推出上界，
+            # 进度仍是未知，not_reached 留档渲染）。
             return ProgressBound(lo=None, hi=None, axis_label=self.axis_label,
                                  source="none", evidence=(), not_reached=nr)
         evidence = tuple(dict.fromkeys(t for a, t in lo_facts if a == lo))
-        # reviewed:true 前的简化口径：hi = lo（§5.3「hi < lo 或 None 时 hi = lo」）
-        return ProgressBound(lo=lo, hi=lo, axis_label=self.axis_label,
+        hi = lo
+        if self.reviewed and nr:
+            act_by_name = {a["name"]: a["act"] for a in self.areas.values()
+                           if a["act"] is not None}
+            nr_acts = [act_by_name[n] for n in nr if n in act_by_name]
+            if nr_acts:
+                hi = min(nr_acts) - 1
+            if hi < lo:
+                hi = lo
+        return ProgressBound(lo=lo, hi=hi, axis_label=self.axis_label,
                              source=source, evidence=evidence, not_reached=nr)
 
 

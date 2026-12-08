@@ -39,7 +39,7 @@ def dag():
 def test_dag_加载字段(dag):
     assert dag.kind == "dag"
     assert dag.axis_label == "幕"
-    assert dag.reviewed is False
+    assert dag.reviewed is True          # S4 校齐后启用 hi 剪枝
     assert dag.max_rank >= 3
 
 
@@ -193,3 +193,119 @@ def test_note_BG3的chain行为不变():
     assert p.axis_label == "章"
     note = progress_prompt_note(p)
     assert "第 3 章" in note
+
+
+# ══════════════════════════════════════════════
+#  S4：§11.2 行为契约（冲突合并 / reset / hi 剪枝）
+# ══════════════════════════════════════════════
+
+def _fake_dag(reviewed: bool):
+    """最小 dag 模型：苔穴(1) → 圣堡(2) → 深渊(3)，可切 reviewed。"""
+    from rag_agent.progress_model import DagModel
+    data = {
+        "game": "fake", "kind": "dag", "axis_label": "幕", "reviewed": reviewed,
+        "explicit_patterns": [],
+        "areas": {
+            "moss":    {"name": "Moss Grotto", "act": 1, "aliases": ["苔穴"]},
+            "citadel": {"name": "Citadel",     "act": 2, "aliases": ["圣堡"]},
+            "abyss":   {"name": "The Abyss",   "act": 3, "aliases": ["深渊"]},
+        },
+        "abilities": {},
+    }
+    return DagModel(data, Path("fake"))
+
+
+def test_S4契约_冲突以更新者为准_先reverse后arrival():
+    """先「怎么去圣堡」后「我到圣堡了」→ 以更新的到达为准（§5.2-5）。"""
+    history = [{"role": "user", "content": "怎么去圣堡"}]
+    ev = extract_evidence("我到了圣堡", history, _fake_dag(True))
+    assert "Citadel" not in ev.not_reached
+    assert (2, "圣堡", "arrival") in ev.lo_facts
+
+
+def test_S4契约_冲突以更新者为准_先arrival后reverse():
+    """先「我在圣堡」后「圣堡怎么走」→ 以更新的 reverse 为准，不抬 lo。"""
+    history = [{"role": "user", "content": "我在圣堡"}]
+    ev = extract_evidence("圣堡怎么走", history, _fake_dag(True))
+    assert "Citadel" in ev.not_reached
+    assert not any(act == 2 for act, _t, _k in ev.lo_facts)
+
+
+def test_S4契约_重开后证据归零():
+    """「我重开了」之前的证据全部作废（§5.2-1），之后的照常。"""
+    history = [
+        {"role": "user", "content": "我在圣堡"},
+        {"role": "user", "content": "太惨了，我重开了新档"},
+    ]
+    ev = extract_evidence("刚到苔穴", history, _fake_dag(True))
+    assert not any(act == 2 for act, _t, _k in ev.lo_facts)
+    assert (1, "苔穴", "arrival") in ev.lo_facts
+
+
+def test_S4契约_reviewed_true_reverse剪hi():
+    """reviewed:true：hi = min(not_reached 的 act) - 1（§5.3）。"""
+    m = _fake_dag(True)
+    bound = m.bound(lo_facts=[(1, "苔穴")], not_reached=["Citadel"], source="q")
+    assert (bound.lo, bound.hi) == (1, 1)      # 确认 act1，未到 act2 → hi=1
+    bound3 = m.bound(lo_facts=[(1, "苔穴")], not_reached=["The Abyss"],
+                     source="q")
+    assert (bound3.lo, bound3.hi) == (1, 2)    # 未到 act3 → hi=2（可能已到 2）
+
+
+def test_S4契约_reviewed_true_无reverse时hi等于lo():
+    m = _fake_dag(True)
+    bound = m.bound(lo_facts=[(2, "圣堡")], not_reached=[], source="q")
+    assert (bound.lo, bound.hi) == (2, 2)
+
+
+def test_S4契约_hi不小于lo():
+    """lo=3 但 reverse 的是 act2 浅区：hi 钳回 lo，不出倒挂区间。"""
+    m = _fake_dag(True)
+    bound = m.bound(lo_facts=[(3, "深渊")], not_reached=["Citadel"], source="q")
+    assert bound.hi == 3
+
+
+def test_S4契约_reviewed_false不剪hi():
+    """reviewed:false 的旧行为回归保护：not_reached 留档但 hi == lo。"""
+    m = _fake_dag(False)
+    bound = m.bound(lo_facts=[(1, "苔穴")], not_reached=["The Abyss"],
+                    source="q")
+    assert (bound.lo, bound.hi) == (1, 1)
+    assert bound.not_reached == ("The Abyss",)
+
+
+def test_S4_note_区间渲染():
+    """hi > lo 时渲染「可能已到第 hi 幕」（§7 模板），lo 仍是硬上界。"""
+    from rag_agent.progress import Progress
+    p = Progress(game="fake", axis="act", level=1, hi=2,
+                 axis_label="幕", evidence=("苔穴",))
+    note = progress_prompt_note(p)
+    assert "第 1 幕，可能已到第 2 幕" in note
+    assert "第 1 幕之后" in note          # 硬上界仍按 lo 表述
+
+
+# ══════════════════════════════════════════════
+#  S4：真实配置（reviewed:true）的剪枝集成
+# ══════════════════════════════════════════════
+
+def test_S4_真实配置_迷雾修正为act1():
+    """The Mists：Phantom 是进 Act 2 的 boss 之一，该区域 Act 1 可到。"""
+    p = infer_progress("silksong", "我在迷雾迷路了")
+    assert p.level == 1
+
+
+def test_S4_真实配置_剪枝生效():
+    """reviewed:true：「我在苔穴」+ 历史问过「怎么去深渊」→ lo=1, hi=2。"""
+    history = [{"role": "user", "content": "深渊怎么去"}]
+    p = infer_progress("silksong", "我在苔穴", history)
+    assert p.level == 1
+    assert p.hi == 2                     # 未到 act3 → 可能已到 2
+    note = progress_prompt_note(p)
+    assert "可能已到第 2 幕" in note
+
+
+def test_S4_真实配置_verdania收录():
+    """Act 3 新增区域 Verdania（wiki：only accessible in Act 3）。"""
+    p = infer_progress("silksong", "Verdania 怎么进")
+    assert "Verdania" in p.not_reached
+    assert p.level is None               # 只有 reverse，不抬 lo
