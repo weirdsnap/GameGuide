@@ -21,10 +21,12 @@ from rag_agent import act_index  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _clear_caches():
-    for fn in (act_index.act_by_title, act_index._long_names, act_index.title_act):
+    fns = (act_index.act_by_title, act_index._long_names, act_index.title_act,
+           act_index._progress_area_act, act_index._all_act_names)
+    for fn in fns:
         fn.cache_clear()
     yield
-    for fn in (act_index.act_by_title, act_index._long_names, act_index.title_act):
+    for fn in fns:
         fn.cache_clear()
 
 
@@ -121,7 +123,8 @@ def test_中文3字可做包含匹配(monkeypatch, tmp_path):
     # 2 字中文太短，不做包含匹配
     _patch_game(monkeypatch, _mk_db(tmp_path, locations=[("王城", 1)],
                                     name="test_data2.db"))
-    act_index.act_by_title.cache_clear()  # 换 DB 后重算
+    act_index.act_by_title.cache_clear()  # 换 DB 后重算（含合并视图两层缓存）
+    act_index._all_act_names.cache_clear()
     act_index._long_names.cache_clear()
     assert act_index.title_act("test_game", "王城下水道") is None
     assert act_index.title_act("test_game", "王城") == 1
@@ -130,3 +133,36 @@ def test_中文3字可做包含匹配(monkeypatch, tmp_path):
 def test_未命中返回None(monkeypatch, tmp_path):
     _patch_game(monkeypatch, _mk_db(tmp_path, locations=[("Last Light Inn", 2)]))
     assert act_index.title_act("test_game", "Moonrise Towers") is None
+
+
+# ══════════════════════════════════════════════
+#  S5：dag 进度配置反查（config/progress，丝之歌）
+# ══════════════════════════════════════════════
+
+def test_S5_silksong配置进反查():
+    """真实配置（已进 git）：区域英文名精确命中，复合标题包含命中。"""
+    assert act_index.title_act("silksong", "Moss Grotto") == 1
+    assert act_index.title_act("silksong", "Citadel") == 2
+    assert act_index.title_act("silksong", "The Abyss") == 3
+    assert act_index.title_act("silksong", "Verdania") == 3
+    # 复合标题：wiki 页名带后缀时靠长名包含
+    assert act_index.title_act("silksong", "The Abyss (Silksong)") == 3
+    # 未收录区域不猜
+    assert act_index.title_act("silksong", "Bellhart") is None
+
+
+def test_S5_DB优先于配置(monkeypatch):
+    """合并视图冲突时 DB 优先（DB 名称更贴近 chunk 标题形态）。"""
+    monkeypatch.setattr(act_index, "_progress_area_act",
+                        lambda g: {"moss grotto": 1, "citadel": 2})
+    monkeypatch.setattr(act_index, "act_by_title",
+                        lambda g: {"moss grotto": 9})
+    act_index._all_act_names.cache_clear()
+    act_index._long_names.cache_clear()
+    assert act_index.title_act("test_game", "moss grotto") == 9   # DB 覆盖
+    assert act_index.title_act("test_game", "citadel") == 2       # 配置补齐
+
+
+def test_S5_无配置无DB的游戏返回None():
+    assert act_index._progress_area_act("no_such_game") == {}
+    assert act_index.title_act("no_such_game", "Moss Grotto") is None

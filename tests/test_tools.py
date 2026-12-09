@@ -226,6 +226,36 @@ def test_search_max_act过滤越界内容(monkeypatch):
     assert "Act 3 spoiler" not in out
 
 
+def test_search_S5_dag配置反查过滤(monkeypatch):
+    """S5 端到端：chunk 无 act 元数据时按标题反查 dag 配置（丝之歌形态）。
+
+    标题命中区域的按区域 act 过滤；标题查不到 act 的（设定/物品类）放行。
+    """
+    from rag_agent import act_index
+    monkeypatch.setattr(act_index, "_progress_area_act",
+                        lambda g: {"moss grotto": 1, "citadel": 2, "the abyss": 3})
+    act_index._all_act_names.cache_clear()
+    act_index._long_names.cache_clear()
+    act_index.title_act.cache_clear()
+    docs = [
+        Document(page_content="开局苔藓区域。",
+                 metadata={"language": "en", "title": "Moss Grotto"}),
+        Document(page_content="圣堡内部结构，后期剧透。",
+                 metadata={"language": "en", "title": "Citadel"}),
+        Document(page_content="虚空深渊，结局剧透。",
+                 metadata={"language": "en", "title": "The Abyss"}),
+        Document(page_content="护符机制说明，无幕归属。",
+                 metadata={"language": "en", "title": "Charm Mechanic"}),
+    ]
+    _patch_vs(monkeypatch, docs)
+    out = search_knowledge_base.invoke(
+        {"query": "area", "game": "test_game", "max_act": 1})
+    assert "开局苔藓区域" in out
+    assert "护符机制说明" in out          # 查不到 act 的放行
+    assert "后期剧透" not in out
+    assert "结局剧透" not in out
+
+
 # ══════════════════════════════════════════════
 #  query_structured_data
 # ══════════════════════════════════════════════

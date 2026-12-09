@@ -255,8 +255,10 @@ def search_knowledge_base(query: str, game: str, k: int = 8, max_act: int | None
         query: 搜索关键词，使用英文关键词效果更佳
         game: 目标游戏键名（如 hollow_knight、oni、terraria、silksong、cyberpunk2077、va11halla、mhw、baldurs_gate3）
         k: 返回的相关结果数量（默认 8）
-        max_act: 防剧透过滤（仅 BG3 等按幕推进的游戏）：用户已报进度时传当前幕数
-            （1/2/3），act 大于该值的地点/任务文档会被过滤；缺 act 标签的文档保留
+        max_act: 防剧透过滤（按幕推进的游戏）：用户已报进度时传当前幕数
+            （1/2/3），act 大于该值的地点/任务文档会被过滤；缺 act 标签的文档保留。
+            act 来源：BG3 走 DB 的 locations/quests（act_index），丝之歌等 dag
+            游戏走 config/progress 的 areas.*.act（S5 反查，不重建向量库）
     """
     try:
         _game_key, cfg = _tool_game_cfg(game)
