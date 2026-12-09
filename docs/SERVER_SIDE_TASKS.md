@@ -182,6 +182,20 @@ session_id）、`save_turn()` 双写、留存清理（答案 3 天 / 存根与�
 评测 golden set 要扩到 30–50 条，数据源是 `data/feedback/*.jsonl` 的真实点踩/点赞轮。
 方案 B 落地后由服务器侧从 feedback 导出候选，Mac 侧转成 `behavior_cases.jsonl` 用例。
 
+## P0-4 S5 上线后：丝之歌泄漏率验证（Mac 侧 2026-12-09 完成，`5893fe2`）
+
+进度轴 S0–S5 已全部落地（设计 docs/PROGRESS_AXIS_DESIGN.md §10/§11.5）。
+丝之歌的检索侧 max_act 过滤本轮真正激活：ACT_LIMIT 有真实推断值（S2/S4），
+`title_act` 有 dag 配置反查（S5，`config/progress/silksong.dag.json` reviewed:true）。
+
+服务器侧待办（部署拉最新代码后）：
+1. 观察 `turns` 里 silksong 轮次的 `spoiler_hits` 命中率，应与 S5 前相比下降；
+2. `progress_source=inferred` 的 silksong 轮次占比应上升（S2/S4 证据抽取生效）；
+3. 抽查 5 条「用户在 act1、提问涉及 Citadel/Abyss」的轮次，确认检索结果里
+   act2/act3 标题的文档不再进入参考（之前是「缺 act 放行」全进）。
+若泄漏率未降或误伤投诉（用户报「该有的内容查不到」），回 issues 文档，
+Mac 侧再评估是否改软过滤（§13-2 目前裁决为硬过滤）。
+
 ## 需用户本人跑（服务器无法执行）
 
 本机 curl 被 SSRF 守卫拦，HTTP 层验证需用户跑：
