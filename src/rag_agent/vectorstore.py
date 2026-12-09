@@ -10,7 +10,6 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 
 from .config import OPENAI_API_KEY, OPENAI_BASE_URL, EMBEDDING_MODEL, FASTEMBED_MODEL, VECTORSTORE_DIR, DATA_DIR
-from .data_converter import json_to_documents
 
 
 def _hf_model_cached(model_name: str) -> bool:
@@ -207,35 +206,6 @@ def load_wiki_documents(data_dir: str = DATA_DIR) -> List[Document]:
     return docs
 
 
-def load_documents(data_dir: str = DATA_DIR) -> List[Document]:
-    """加载 data 目录下的所有文档（JSON 数据 + 已有 .md/.txt）。"""
-    docs: List[Document] = []
-    path = Path(data_dir)
-    if not path.exists():
-        raise FileNotFoundError(f"数据目录不存在：{data_dir}")
-
-    # 1. 加载 JSON 数据（空洞骑士）
-    print("加载 JSON 数据（空洞骑士）...")
-    json_docs = json_to_documents(data_dir)
-    docs.extend([
-        Document(page_content=d["text"], metadata=d["metadata"])
-        for d in json_docs
-    ])
-    print(f"  → 加载了 {len(json_docs)} 个 JSON 文档")
-
-    # 2. 加载已有的 .md / .txt 文档（兼容旧格式）
-    for file_path in path.rglob("*"):
-        if file_path.suffix.lower() in {".md", ".txt"} and "hallownest_knowledge" not in file_path.name:
-            text = file_path.read_text(encoding="utf-8")
-            docs.append(Document(
-                page_content=text,
-                metadata={"source": str(file_path.relative_to(path))}
-            ))
-            print(f"  → 加载了 {file_path.relative_to(path)}")
-
-    return docs
-
-
 def split_documents(docs: List[Document], chunk_size: int = 800, chunk_overlap: int = 160) -> List[Document]:
     """将文档切分为片段。"""
     splitter = RecursiveCharacterTextSplitter(
@@ -283,8 +253,9 @@ def build_vectorstore(
             print("📖 加载 beta2 结构化数据...")
             docs = load_beta_documents()
         else:
-            print("📖 加载旧 API JSON 数据...")
-            docs = load_documents()
+            raise ValueError(
+                "docs 为空时必须 use_wiki 或 use_beta；旧 API JSON 管线"
+                "（data_converter/load_documents）已于 2026-12-09 删除。")
     chunks = split_documents(docs)
     print(f"共 {len(chunks)} 个文本片段，开始生成 embedding...")
     embeddings = get_embeddings()
