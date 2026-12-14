@@ -485,26 +485,6 @@ def log_feedback(record: dict):
         logger.warning("feedback 落盘失败: %s", e)
 
 
-def _load_feedback(days: int) -> list[dict]:
-    """读最近 N 天的反馈记录（按文件日期切，不做解析失败阻断）。"""
-    if not FEEDBACK_DIR.exists():
-        return []
-    records = []
-    for f in sorted(FEEDBACK_DIR.glob("*.jsonl"))[-days:]:
-        try:
-            for line in f.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    records.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-        except OSError:
-            continue
-    return records
-
-
 def feedback_summary(records: list[dict]) -> dict:
     """把一个 turn 的多次提交压成最后一次：用户改主意或重试都不重复计数。"""
     latest: dict[str, dict] = {}

@@ -16,7 +16,6 @@ import os
 import statistics
 import time
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
@@ -46,10 +45,14 @@ def feedback_dir(override=None) -> Path:
 
 
 def _day_cutoff(days: Optional[int]) -> Optional[str]:
-    """返回最早应包含的日期字符串（含当天往前 days-1 天）。"""
+    """返回最早应包含的日期字符串（含当天往前 days-1 天）。
+
+    与 `day_of` 同款固定 +8：文件名是 api_server 按 `day_of` 写的，cutoff 若用
+    部署机本地时区，服务器改成 UTC 后午夜前后会差一天（I-22 复盘同类坑）。
+    """
     if not days:
         return None
-    return (datetime.now() - timedelta(days=int(days) - 1)).strftime("%Y-%m-%d")
+    return day_of(time.time() - (int(days) - 1) * 86400)
 
 
 def _read_jsonl(directory: Path, days: Optional[int]) -> List[dict]:
