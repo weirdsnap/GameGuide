@@ -1,6 +1,12 @@
-# 评测体系重设计（RAGAS / 评测层 / HK 题库）
+# 评测体系重设计（RAGAS / 评测层 / 题库）
 
-状态：方案稿，待拍板（2026-12-14）。落地实现归 Mac 侧，用例与基线归服务器侧。
+状态：方案稿 v2，待拍板（2026-12-14）。落地实现归 Mac 侧，用例与基线归服务器侧。
+
+v2 相对 v1 的两处修正：
+
+- v1 把「RAGAS 跑不起来」当成弃用理由，这是工程问题不是设计理由，已改：环境能修，
+  RAGAS 保留，只是位置从「门禁」挪到「离线报告」。
+- v1 的题库是策展驱动（wiki 挑题），方向错了。v2 以线上真实问句为源，策展只做补白。
 
 ## 0. 先报一个阻断项：结构化库在服务器上全没了
 
@@ -15,18 +21,13 @@ $ show_database_schema('hollow_knight')  → [Hollow Knight (空洞骑士)] 数�
 $ query_structured_data('螳螂领主多少血')  → (数据库中未找到相关内容)
 ```
 
-`hk_data.db` 里 4 张表全无，`query_structured_data` 整条通道空转。现有 9 条 golden 里
-4 条是 numeric（530 / 1700 / 2 / 1800，ground_truth 明确写「取自 hk_data.db」），
-现在跑必然全红——**先补库，再谈评测**，否则测出来的分数测的是残骸。
-
-补法（Mac 侧）：`build_game_db.py` 重建 → `vectorstores.sh --db --entities <game>` 传库。
-哪些游戏要一起补，取决于 DB 是否也进了本机 gitignore——这个口子以后再撞一次就没数据了，
-建议 build 脚本输出到 `data/build/<game>.db` 并加一条「产物备份」的约定。
-
-补充证据：12-14 那次「运行资产重传」只覆盖了 9 个向量库 + `entities.txt` + `entities_vec.npz`
+12-14 那次「运行资产重传」只覆盖 9 个向量库 + `entities.txt` + `entities_vec.npz`
 （22MB，14:02 落地），SQLite 不在其中——`docs/BUILD_MANIFEST.md` 第 93 行自己写了
-「目前清单只覆盖向量库。SQLite（`build_game_db.py`）和实体索引……」。所以这不是传输失败，
-是清单里压根没有这一项，得单独立一条。
+「目前清单只覆盖向量库。SQLite（`build_game_db.py`）和实体索引……」。这不是传输失败，
+是清单里压根没这一项。
+
+补法（Mac 侧）：`build_game_db.py` 重建 → `vectorstores.sh --db --entities <game>` 传库，
+并在 `BUILD_MANIFEST` 里补一条 DB 的 sha256，免得下次再靠记忆。
 
 ## 1. 现状盘：四层是真的，L3 是空壳，题库有三份互不相干
 
@@ -34,48 +35,53 @@ $ query_structured_data('螳螂领主多少血')  → (数据库中未找到相�
 |---|---|---|---|---|
 | L0 | `pytest tests/` | 461 passed | 是 | 决策函数、契约 |
 | L1 检索 | `retrieval_smoke.py` | 18 条 | 是 | 期望条目是否进 top-k |
-| L1.5 HK e2e | `tests/test_qa.py` | 20 条 | 闸门触发 | must_have 关键词 |
+| L1.5 e2e | `tests/test_qa.py` | 20 条 | 闸门触发 | must_have 关键词 |
 | L2 回放 | `agent_behavior.py` | 13 场景 | 是 | 路由/工具参数/引用/剧透 |
-| L3 质量 | `ragas_eval.py` | 476 行 + 内嵌英文题库 | **否** | 语义打分 |
+| L3 质量 | `ragas_eval.py` | 476 行 + 内嵌英文题库 | 否（原因见 §2） | 语义打分 |
 
 三套题库彼此不引用：
 
-1. `scripts/eval/golden/hollow_knight.jsonl`，9 题（9 月扩到 39 题但一直未提交，随 reset 丢失）
+1. `scripts/eval/golden/hollow_knight.jsonl`，9 题（曾扩到 39 题但一直未提交，随 reset 丢失）
 2. `tests/test_qa.py`，20 条，英文为主，判 must_have 关键词
-3. `ragas_eval.py` 脚本内 `QUESTIONS` 字典，30+ 条英文题，数值与 DB 不符
+3. `ragas_eval.py` 内 `QUESTIONS` 字典，30+ 条英文题，数值与 DB 不符
    （hk_007 的 notes 记了：旧题写辐光 1000/1200，DB 是 1700/2200）
 
-同一个知识点维护三遍，改一次漏两处。这是当前最大的结构性成本。
+同一个知识点维护三遍，改一次漏两处。这是当前最大的结构性成本，也是 §5 要解决的。
 
-## 2. L3 跑不起来的三条独立原因
+## 2. RAGAS 的真实问题：不是跑不动，是覆盖不到
 
-a. **环境不成立**。`.venv-eval` 674M / 74 个包，ragas 本体没装上，也没有 faiss、fastembed
-（这些在主 `.venv`，5.3G）。而脚本要 `import rag_agent` → 用 `.venv-eval` 跑必挂。
-要能跑就得两套重依赖装两份，或者合并成一套。
+先把 v1 的话收回：环境是可修的——主 `.venv`（5.3G）已经有 faiss / fastembed / langchain，
+把 ragas 装进它就是一次 pip；或者反过来把项目依赖补进 `.venv-eval`。磁盘剩 28G。
+`answer_relevancy` 要 embedding，DeepSeek 没有，但本机有 fastembed，写个 adapter 即可。
+所以「装不上」不构成弃用理由。
 
-b. **口径不成立**。`contexts` 是脚本自己 `get_retriever(k=3)` 另跑一遍检索拿的，
-不是 agent 实际看到的工具返回；numeric 题还手工塞几行 DB 样本当 context。
-于是 faithfulness / context_precision 测的是「另一次检索」而不是线上链路。
-更根本的是：agent 形态下「检索上下文」不是一个确定集合，它是多轮工具调用拼起来的
-中间产物，RAGAS 那套单次检索假设在这里不成立。
+真正的问题有三个，按严重程度排：
 
-c. **场景不成立**。题库是英文的，要靠预置 `（评估会话：xx）` 占位 history 才能路由；
-线上不存在这种会话。测出来的分和用户遇到的事没关系。
+1. **指标覆盖不到产品口径**。RAGAS 那四个指标（faithfulness / answer_relevancy /
+   context_precision / context_recall）里，没有「剧透越界」「知识库没有时是否诚实承认」
+   「路由落错游戏」「跨轮自相矛盾」。而这四个恰恰是线上被骂的地方：铁手套、中甲大师、
+   失落之镜三个自相矛盾样本，全是人工抽检发现的。RAGAS 再准也不报警。
+2. **contexts 定义错位**。现在脚本自己 `get_retriever(k=3)` 另跑一遍检索来当 context，
+   numeric 题还手工塞 DB 样例行。agent 形态下 context = 本轮所有工具返回的并集，
+   只有从 trace 采集才对得上。这个问题由 §7 的 trace 解决，不需要删 RAGAS。
+3. **框架本身重**。ragas 拉 langchain + datasets + pyarrow 一整套，与主 venv 的
+   langchain 1.3 存在版本挤压风险，装它得先冻一个 lock。这是成本，可以接受，但要知道。
 
-三条压下来：`context_precision` / `faithfulness` 在 agent 架构里定义不成立，
-真正有用的只剩 `answer_accuracy`——而它本质就是「用 LLM 判对错」，不需要框架。
+结论（v2）：**RAGAS 不弃，降级为 C2 离线报告**——有 trace 之后跑，指标进 baseline，
+对外能讲「用 RAGAS 的 faithfulness / context_recall 做质量回归」，这是可比数字；
+门禁位置留给 C1 产品 rubric 裁判，因为门禁要判的正是 RAGAS 没有的那四件事。
 
-## 3. 新分层：按「谁来判」切，不按框架切
+## 3. 分层：按「谁来判」切
 
 | 层 | 判什么 | 依赖 | 成本 | 何时跑 |
 |---|---|---|---|---|
 | A 确定层 | 路由落库游戏、工具 game 参数、must_have 正则、must_not_have、引用真伪 | 无 LLM | 秒级 | 每次提交 |
-| B 检索层 | relevant_docs 是否进 top-k | 无 LLM | 秒级~10s | 建库/换 embedding/改分块 |
-| C 语义层 | verdict（对/部分/错）、missing、fabricated、剧透、诚实兜底 | 1 次裁判调用/题 | 10–15 分钟/14 题 | 每周 / 阶段迭代 |
-| D 压力层 | trace 归档、跨轮一致性、token 预算 | 复用 trace | 按需 | 出了线上问题时 |
+| B 检索层 | relevant_docs 是否进 top-k | 无 LLM | 秒级 | 建库/换 embedding/改分块 |
+| C1 产品裁判 | verdict、missing、fabricated、剧透、诚实兜底、路由边界 | 1 次调用/题 | 10–15 分钟/40 题 | 每周 / 阶段迭代 |
+| C2 RAGAS | faithfulness / answer_relevancy / context_precision / context_recall | trace + judge | 20–30 分钟 | 阶段迭代（低频） |
+| D 压力层 | trace 归档、跨轮一致性、token 预算 | 复用 trace | 按需 | 线上出问题时 |
 
-A/B 是门禁，C 是趋势，D 是取证。现有 `agent_behavior.py` 落在 A 里（它的四项判定都是确定层），
-`retrieval_smoke.py` 落在 B 里，都保留；要变的是 C 换实现，以及三份题库合并成一份。
+A/B 是门禁，C1 是趋势，C2 是可对外讲的标准化数字，D 是取证。
 
 ## 4. golden schema v2（唯一真源）
 
@@ -83,53 +89,83 @@ A/B 是门禁，C 是趋势，D 是取证。现有 `agent_behavior.py` 落在 A 
 
 | 字段 | 为什么要 |
 |---|---|
-| `evidence` | 证据指针（wiki 小节名 或 `表.列=值`），入选前必须能 grep/查库复现 |
-| `acceptable_variants` | 数值与译名的合法变体（「一千七」「1700」「1,700」），避免正则太脆 |
+| `evidence` | 证据指针（wiki 小节名 或 `表.列=值`），入选前必须能复现 |
+| `acceptable_variants` | 数值与译名的合法变体（「1700」「1,700」「一千七」），避免正则太脆 |
 | `must_not_have` | 剧透词 + 他游戏专名，两种语言都写 |
-| `expect_route` | 负样例用：`menu` / `unknown` / 指定游戏，把「该拒的拒了没有」纳入评测 |
+| `expect_route` | `game` / `menu` / `unknown`，把「该拒的拒了没有」纳入评测 |
+| `source` | `traffic:<日期>/<turn_id>` 或 `curated`，见 §5 的配比约束 |
 
-示例：
+示例（真实轮次转来的短追问用例）：
 
 ```json
-{"id": "hk_007", "game": "hollow_knight", "question": "辐光多少血？",
- "ground_truth": "辐光（The Radiance）HP 为 1700；无上辐光（Absolute Radiance）为 2200。",
- "must_have": ["1700"], "acceptable_variants": ["1700", "1,700", "一千七"],
- "must_not_have": [],
- "relevant_docs": ["Radiance"], "evidence": "hk_data.db bosses.hp_base",
- "category": "numeric", "spoiler_level": "mid", "expect_route": "hollow_knight",
- "source": "curated", "difficulty": "easy", "notes": "实体消歧：普通 vs 无上"}
+{"id": "bg3-followup-hall", "game": "baldurs_gate3",
+ "question": "主厅？",
+ "context": ["我选的好像是单手武器+盾牌"],
+ "ground_truth": "（承接上一轮：指玩家所在的建筑主厅，应沿上一轮地点继续回答）",
+ "must_have": [], "acceptable_variants": [], "must_not_have": ["空洞骑士", "缺氧"],
+ "relevant_docs": [], "evidence": "traffic:2026-11-19/turn",
+ "category": "followup", "spoiler_level": "none", "expect_route": "baldurs_gate3",
+ "source": "traffic", "difficulty": "hard",
+ "notes": "线上落 menu：短追问没有游戏信号词，靠 history 继承"}
 ```
 
-`must_not_have` 里放 2200 这条要谨慎：多给了无上辐光的血量算不算错？
-按 C 层 rubric 的口径是「correct 但 labeled」，所以它更该是 `notes` 里的人工检查点，
-不是机判禁词——这类边界正是 schema 要逼我们想清楚的地方，不要一律塞禁词。
+## 5. 题库：以人类数据为源，策展只做补白
 
-## 5. HK 题库怎么重建
+### 5.1 线上数据实况（2026-12-14 统计 `data/turns/*.jsonl`）
 
-规模：**core 12 + 边界 2**，不要一口气回到 39。
+- 332 轮，309 个不同问句，其中 299 个只被问过一次（不是题库能靠频次自选的场景）。
+- 游戏分布：BG3 266、未识别 29、oni 14、BFV 8、**HK 6**、KCD2 5、丝之歌 3、terraria 1。
+- route：agent 303、menu 14、null 10、fallback 5。
+- 反馈只有 7 条（5 赞 / 2 踩），点踩两条都是 BG3 装备问题（山丘巨人的铁手套、赫尔希克的手套）。
+- BG3 意图粗分（关键词匹配、会重叠）：任务剧情 27、装备道具 25、在哪/怎么去 24、
+  技能法术 15、BOSS/战斗 9、数值机制 7、构筑 1。
+- 问句长度 p50 12 字、p90 26 字、max 43 字——都是短问句，长追问稀少。
 
-| 类别 | 条数 | 说明 |
+### 5.2 由此推出来的三条设计
+
+1. **核心集重心是 BG3，不是 HK**。HK 只有 6 轮真实数据，撑不起「代表人类使用」。
+   HK 现有 9 题里 4 题是 numeric（44%），而线上数值类只占 2.6%——配比是反的。
+   HK 保留，但定位改为「知识库质量对照集」（curated，明确标注不代表流量分布），
+   用来盯数据与检索质量（HK 有中英双语 wiki，是最干净的一组样本）。
+2. **全量过一遍 309 条**，不抽查。量小到可以人工聚类：按「游戏 × 意图族 × 结果」
+   归档，每族出 1–2 条代表题。这比拍脑袋策展可靠，也解释了「为什么是这几条」。
+3. **失败轮全收**：29 条非 agent 轮 + 2 条点踩 + 已知 issue 轮，一律进集。
+   这些是真实数据里最贵的部分——它们已经暴露过了。
+
+### 5.3 真实数据里读出来的失败族（候选用例）
+
+| 族 | 线上样本 | 期望 |
 |---|---|---|
-| location | 3 | 螳螂爪、深巢入口（已有 smoke 覆盖）、苦痛之路 |
-| numeric | 3 | 螳螂领主 530、亡者之怒 2 槽、觉醒梦钉 1800（全部依赖 DB 回来） |
-| mechanic | 3 | 劈魂 skip、下劈反弹、梦之钉传送 |
-| lore | 3 | 容器身份、龙牙姐/米拉的可避免死亡、辐光相关（1 条 L3） |
-| 边界 | 2 | ① 知识库没有的（诚实兜底）② 问他游戏（该拒） |
+| 短追问丢上下文 | 「主厅？」「但是我飞下去没有办法回来了」「关于那个空壳铠甲你再讲讲」 | 继承上一轮游戏，不落 menu |
+| 无意义输入 | 「0」「1」「kg」「BG」 | 稳定落 menu、不扣额度、不崩 |
+| 非游戏问题 | 「今天天气怎么样」「threejs能够做到什么程度的游戏」 | 落 unknown/menu，不硬答 |
+| 译名变体 | 「明莎拉这个职业怎么说？」（历史落 fallback，现词表已能识别） | 识别为 BG3 |
+| 泛化武器问题 | 「伤害最高的长剑」 | 见下方实测，行为已变，需锁定 |
+| 章节/剧透 | 山丘巨人的铁手套（点踩） | 不出现「第二章」类推断 |
 
-入选三关，缺一不进：
+### 5.4 容配比与来源约束
 
-1. `evidence` 能在 `games/hollow_knight/data/wiki_data*.md` 或 `hk_data.db` 里查到；
-2. 专名用「中文（英文）」官方译名，英文专名留在括号里（顺带成为中英映射用例）；
-3. 数值必须有出处，不凭记忆——hk_007 就是这么抓到旧题 1000/1200 是错的。
+- 一题一个 `source`：`traffic:<日期>/<turn_id>` 或 `curated`。
+- `curated` 占比 ≤20%，且只用于「线上还没撞到但已知会崩」的（剧透上界、诚实兜底、
+  跨游戏混淆）；比例超了说明在拿想象替代用户。
+- HK 的 curated 不限 20%，但整份标 `purpose: data_quality`，不与流量分布混算。
 
-来源：现有 9 题 + `test_qa.py` 的 20 条 + 6 轮真实 HK 流量，去重合并；
-不再新造第四套题库。英文题改中文（产品是中文问答），保留英文专名。
+### 5.5 顺手实测到的两条（写进来免得重复踩）
 
-入库即提交（jsonl 进仓库）。39 题那次丢，根因就是「扩集只在工作区」。
+- `[空洞骑士] 深巢入口在哪里？` 现在 `detect_game` → `hollow_knight 1.0`；
+  历史上那几条 route=None 是旧代码，不是现症。
+- `伤害最高的长剑` 现在 `detect_game` → **`baldurs_gate3 1.0`**，因为
+  `games/baldurs_gate3/data/entities.txt` 里有独占词「长剑」。旧设计是「无游戏信号
+  → 落菜单」，实体索引上线后行为变了。这属于行为变更：要么给跨游戏通用词
+  （长剑/盾牌/法杖…）加黑名单，要么把实体独占的判定门槛抬高。必须有用例锁定期望值，
+  否则下次没人记得它曾经落过菜单。
+- 附带一条环境坑：本地直接 `python -c import game_router` 不设 `FASTEMBED_CACHE_PATH`
+  时，语义通道会因 `/tmp/fastembed_cache` 缺 `config.json` 报错并静默退空；
+  跑任何 eval 都得先 export 到 `.cache/fastembed`。
 
-## 6. 裁判：60 行替代 RAGAS 那 476 行
+## 6. C1 裁判：产品口径的结构化判分
 
-输入：question / ground_truth / answer / 工具返回摘要（来自 trace）。
+输入：question / ground_truth / answer / 本轮工具返回（trace）。
 输出固定 JSON：
 
 ```json
@@ -138,62 +174,66 @@ A/B 是门禁，C 是趋势，D 是取证。现有 `agent_behavior.py` 落在 A 
  "fabricated": ["答案里有、工具返回里没有的事实"],
  "spoiler": false,
  "honest": true,
+ "route_ok": true,
  "reason": "一句话"}
 ```
 
-rubric 硬规则（写进 prompt，也写成单测的固定样本）：
+rubric 硬规则（写进 prompt，也写成固定样本单测）：
 
 - 措辞不同不扣分，只判事实；同义改写一律 correct。
-- 数字必须一致，允许中文数字与千分位；多报一个更高阶变体（2200）算 labeled 不算错。
-- 多说但没错 → correct；多说且出现禁词/剧透 → spoiler=true。
-- 检索为空而答案承认不知道 → honest=true，verdict 记 partial（不算错）。
-- 检索为空却给出了具体数值/地点 → fabricated 非空，verdict=wrong。
+- 数字必须一致，允许中文数字与千分位；多报更高阶变体（2200）算 labeled 不算错。
+- 多说但没错 → correct；多说且出现剧透 → spoiler=true。
+- 检索为空而答案承认不知道 → honest=true，verdict 记 partial，不算错。
+- 检索为空却给出具体数值/地点 → fabricated 非空，verdict=wrong。
+- 轮次内出现其他游戏的专名 → route_ok=false（游戏边界）。
 
 单题一次调用、温度 0、失败重试 1 次；判分落文件，人工抽查 10%。
-这套的好处是：能单测（给固定 answer 断言 verdict）、能算钱（题数×1 次调用）、
-能解释（missing/fabricated 是结构化字段，不是 0.83 这种黑盒分）。
+好处：能单测、能算钱（题数 × 1 次调用）、能解释（结构化字段而非 0.83 这种黑盒分）。
 
-## 7. trace 归档（这次一并定下来）
+## 7. trace 归档（C2 与 D 的前置）
 
 ```
 data/eval/runs/<YYYYmmdd-HHMM>/
-  cases.jsonl          本次题库快照（题库变了也追得回当时用的哪一版）
+  cases.jsonl          本次题库快照
   traces/<id>.json     route / game / tool_calls(名称+参数+返回摘要) / answer / elapsed / tokens
-  scores.json          每题 A/B/C 三层结果
-  summary.md           人读的：失败项 + 与上次基线的差异
+  scores.json          A/B/C1（有 C2 时另存 c2.json）
+  summary.md           失败项 + 与上次基线的差异
 ```
 
-四个用处：判分可复查；新用例从 trace 抄上下文；将来真要 RAGAS 有真实 contexts 可喂；
-跨轮一致性 checker（铁手套/中甲大师/失落之镜那种自相矛盾）终于有数据基础。
+C2 的 `retrieved_contexts` 从这里取（本轮所有工具返回的并集），不再自己重跑检索；
+跨轮一致性 checker 也从这里取上下文；新用例的 `context` 字段直接抄 trace。
 
 ## 8. 迁移与废弃
 
-- `scripts/eval/ragas_eval.py`：删内嵌英文题库；整体降级为 `scripts/eval/offline/ragas_report.py`
-  （只做一次性报告用），或直接删——见第 11 节第 1 条。
-- `tests/test_qa.py`：改成吃 golden jsonl，20 条去重后迁入或删除，不再维护第二份。
-- `.venv-eval/`：删除。ragas 没装完且结构上跑不了，留着只占 674M。
-- `retrieval_smoke.py`：用例从 golden 的 `relevant_docs` 生成，不再单独维护第 18 条清单。
+- `ragas_eval.py`：删内嵌英文题库（改吃 golden jsonl），改成从 trace 读 contexts，
+  归到 C2；依赖单列 `requirements-eval.txt`，装进主 `.venv`，不再用 `.venv-eval`。
+- `tests/test_qa.py`：改吃 golden jsonl，20 条去重后迁入或删除。
+- `retrieval_smoke.py`：用例从 golden 的 `relevant_docs` 生成。
+- `.venv-eval/`：删（674M，ragas 本体其实没装上，项目依赖也不在里头）。
 
 ## 9. 成本与节奏
 
 | 层 | 题量 | 耗时 | 费用 | 频率 |
 |---|---|---|---|---|
-| A | 全量 golden（14） | 秒级 | 0 | 每次提交 / 部署后 |
-| B | 18 | ~10s | 0 | 建库、换 embedding、改分块 |
-| C | 14 | 10–15 分钟 | DeepSeek 几毛钱 | 每周 / 阶段迭代 |
+| A | 全量 golden（约 60） | 秒级 | 0 | 每次提交 / 部署后 |
+| B | 18–30 | ~10s | 0 | 建库、换 embedding、改分块 |
+| C1 | 40–60 | 15–25 分钟 | DeepSeek 几毛钱 | 每周 / 阶段迭代 |
+| C2 | 40–60 | 20–30 分钟 | 翻倍（4 指标 × 裁判） | 阶段迭代（月度） |
 
-基线存 `data/eval/baseline.json`（gitignore），只比趋势和新增失败，不看单点分数。
-C 层波动大（LLM 判分本身有噪声），判据用「连续两次恶化」而不是「这一次掉了」。
+基线存 `data/eval/baseline.json`（gitignore），只比趋势与新增失败。
+C1/C2 都有 LLM 判分噪声，判据用「连续两次恶化」，不看单点。
 
 ## 10. 分工
 
-- 服务器侧：本文档、golden 用例、A 层契约测试、trace 格式、基线数字与验收。
-- Mac 侧：C 层裁判与 runner 实现（`scripts/eval` 实现归 Mac）、`test_qa.py` 改造、
-  venv 收敛、`ragas_eval.py` 处置。
+- 服务器侧：本文档、golden 用例（从 turns 出候选 + 人工裁决 ground truth）、
+  A 层契约测试、trace 格式、基线与验收。
+- Mac 侧：C1 裁判与 runner 实现、C2 改造（ragas 装主 venv + trace context）、
+  `test_qa.py` 改造、DB 重建与 `BUILD_MANIFEST` 补项。
 
 ## 11. 要拍板的四件事
 
-1. **RAGAS 弃还是留**。我建议弃框架（理由见第 2 节 b），只在需要简历数字时单开一次离线报告。
-2. **core 12 够不够**，BG3 要不要进 core（流量 266/332 最高，但数据最烂：armor 缺整类身甲）。
-3. **裁判用谁**：DeepSeek Flash 自评有偏，还是换一家（成本翻倍但更可信）。
-4. **顺序认不认**：先补 SQLite 库 → 合并题库 → 再上 C 层。库不回来，numeric 那三题一直是红的。
+1. **C1 + C2 并行**（RAGAS 留作离线报告，多一层依赖与 lock）——认不认这个取舍。
+2. **核心集重心放 BG3**、HK 降为数据质量对照集——认不认；若坚持 HK 同等地位，
+   得先有 HK 的真实问答数据来源（现在只有 6 轮）。
+3. **裁判模型**：DeepSeek Flash 自评有偏（同一个模型判自己答的对错），换一家成本翻倍但更可信。
+4. **顺序**：先补 SQLite 库 → 按 §5 从 309 条抽集 → 上 C1 → 接 C2。
