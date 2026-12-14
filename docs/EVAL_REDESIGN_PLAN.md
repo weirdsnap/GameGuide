@@ -23,6 +23,11 @@ $ query_structured_data('螳螂领主多少血')  → (数据库中未找到相�
 哪些游戏要一起补，取决于 DB 是否也进了本机 gitignore——这个口子以后再撞一次就没数据了，
 建议 build 脚本输出到 `data/build/<game>.db` 并加一条「产物备份」的约定。
 
+补充证据：12-14 那次「运行资产重传」只覆盖了 9 个向量库 + `entities.txt` + `entities_vec.npz`
+（22MB，14:02 落地），SQLite 不在其中——`docs/BUILD_MANIFEST.md` 第 93 行自己写了
+「目前清单只覆盖向量库。SQLite（`build_game_db.py`）和实体索引……」。所以这不是传输失败，
+是清单里压根没有这一项，得单独立一条。
+
 ## 1. 现状盘：四层是真的，L3 是空壳，题库有三份互不相干
 
 | 层 | 文件 | 规模 | 能跑 | 判什么 |
