@@ -6,8 +6,11 @@
   - 候选问句里出现用户未提过的 L2 名词 → 拒绝。
 
 fake vocab 直接构造 GuardVocab（不依赖真实配置/DB）；
-真实数据冒烟（build_vocab 各游戏形态）放在文件末尾。
+真实数据冒烟（build_vocab 各游戏形态）放在文件末尾——DB 是构建产物
+（不进 git），依赖它的用例带 skipif 降级。
 """
+from pathlib import Path
+
 import pytest
 
 from rag_agent.guard import (GuardVocab, build_vocab, check_question)
@@ -109,6 +112,8 @@ def test_real_bg3_vocab_anchor_areas子集进L1():
     assert not r2.allowed
 
 
+@pytest.mark.skipif(not Path("games/hollow_knight/hk_data.db").is_file(),
+                    reason="hk_data.db 是构建产物（不进 git），未构建/未部署")
 def test_real_hk_vocab_db来源():
     """HK：DB 的 areas 表进 L1，bosses 表进 L2。"""
     v = build_vocab("hollow_knight")

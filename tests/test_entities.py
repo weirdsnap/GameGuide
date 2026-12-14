@@ -66,9 +66,16 @@ def test_detect_索引缺失时行为不变(monkeypatch):
 
 
 # ══════════════════════════════════════════════
-#  真实索引端到端（entities.txt 已进 git）
+#  真实索引端到端（entities.txt 是构建产物，2026-12-11 历史清理后不进 git，
+#  靠构建/部署落地——全新 clone 没有它，skipif 降级而非报红）
 # ══════════════════════════════════════════════
 
+def _real_entities_ready() -> bool:
+    from pathlib import Path
+    return any(Path("games").glob("*/data/entities.txt"))
+
+
+@pytest.mark.skipif(not _real_entities_ready(), reason="entities.txt 未构建/未部署")
 def test_real_终焉光芒旅店冷启动定向BG3():
     """真实索引：塞伦捏事件里的同地名（译名变体之一）应命中 BG3。"""
     game, conf, exclusive = detect_game_detail("我卡在终焉光芒旅店")
@@ -76,6 +83,7 @@ def test_real_终焉光芒旅店冷启动定向BG3():
     assert exclusive is True
 
 
+@pytest.mark.skipif(not _real_entities_ready(), reason="entities.txt 未构建/未部署")
 def test_real_螳螂爪定向HK():
     game, conf, exclusive = detect_game_detail("螳螂爪怎么获得")
     assert game == "hollow_knight"
