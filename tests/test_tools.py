@@ -283,6 +283,77 @@ def test_query_数值筛选分支(fake_game):
     assert "螳螂领主" not in out    # hp=500 < 800
 
 
+@pytest.fixture
+def fake_hk_like_game(tmp_path, monkeypatch):
+    """仿 HK schema：血量列叫 hp_base（INTEGER），geo 有 0 值（噪声，不该展示）。"""
+    db_path = tmp_path / "hk_like.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE bosses (name TEXT, hp_base INTEGER, geo INTEGER, description TEXT)")
+    conn.execute(
+        "INSERT INTO bosses VALUES ('Mantis Lords', 530, 0, '三姐妹')")
+    conn.execute(
+        "INSERT INTO bosses VALUES ('Radiance', 1700, 0, '被遗忘的光')")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setitem(AVAILABLE_GAMES, "test_game", {
+        "name": "Test Game (测试游戏)",
+        "db_path": str(db_path),
+        "vectorstore_dir": str(tmp_path / "vs_不存在"),
+    })
+    return str(db_path)
+
+
+def test_query_实体命中必须带数值列(fake_hk_like_game):
+    """§0 修复：「Mantis Lords」曾只回条目名不带 530——INFO_COLS 白名单
+    没有数值列。现在命中条目必须直接展示 hp_base。"""
+    out = query_structured_data.invoke(
+        {"query": "查询 Mantis Lords", "game": "test_game"})
+    assert "[bosses] Mantis Lords" in out
+    assert "hp_base=530" in out
+    # 0 值是噪声（geo=0），不进输出
+    assert "geo=0" not in out
+
+
+def test_query_无数字的数值问法走实体检索(fake_hk_like_game):
+    """「多少血」不含数字、永远走不到数值筛选分支；剥掉问法后按实体名检索，
+    数值列由 _search_all_tables 直接展示（§0：「螳螂领主多少血」曾未找到）。"""
+    out = query_structured_data.invoke(
+        {"query": "Mantis Lords 多少血", "game": "test_game"})
+    assert "[bosses] Mantis Lords" in out
+    assert "hp_base=530" in out
+
+
+def test_query_数值筛选覆盖hp_base列(fake_hk_like_game):
+    """HK bosses 血量在 hp_base，旧候选列只有 hp/health，筛选对 HK 恒空。"""
+    out = query_structured_data.invoke({"query": "hp 800", "game": "test_game"})
+    assert "筛选 ≥800" in out
+    assert "Radiance" in out            # hp_base=1700 ≥ 800
+    assert "Mantis Lords" not in out    # hp_base=530 < 800
+
+
+def test_query_TEXT数值列也展示(tmp_path, monkeypatch):
+    """terraria/oni/silksong 的 build_game_db 产物数值列是 TEXT（wikitext 串），
+    展示不能只认 int/float。"""
+    db_path = tmp_path / "text_game.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE bosses (name TEXT, hp TEXT, description TEXT)")
+    conn.execute("INSERT INTO bosses VALUES ('Eye of Cthulhu', '2800', '第一只眼')")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setitem(AVAILABLE_GAMES, "test_game", {
+        "name": "Test Game (测试游戏)",
+        "db_path": str(db_path),
+        "vectorstore_dir": str(tmp_path / "vs_不存在"),
+    })
+
+    out = query_structured_data.invoke(
+        {"query": "查询 Eye of Cthulhu", "game": "test_game"})
+    assert "hp=2800" in out
+
+
 def test_query_未命中返回明确提示(fake_game):
     out = query_structured_data.invoke(
         {"query": "查询 完全不存在的玩意", "game": "test_game"})

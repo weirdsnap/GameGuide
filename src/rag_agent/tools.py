@@ -153,6 +153,34 @@ def _common_substring_len(a: str, b: str) -> int:
     return best
 
 
+# 各游戏结构化库数值列的并集（HK 用 hp_base，terraria/oni 等多为 TEXT 数字）。
+# _search_all_tables 展示与数值筛选分支共用，新增游戏有新数值列时加在这里。
+_NUMERIC_COLS = {
+    "hp", "hp_base", "health", "damage", "defense", "cost", "notch_cost",
+    "soul_cost", "geo", "geo_drop", "price", "buy_price", "sell_price",
+    "power", "capacity", "weight", "level", "reward_eb", "reward_xp",
+    "ram_cost", "ammo_capacity", "armor_penetration", "attack_speed",
+    "top_speed", "horse_power", "upload_time", "effective_range",
+}
+
+
+def _as_num(v) -> str | None:
+    """数值列展示用：非零数值返回字符串，其余（None/0/非数字文本）返回 None。
+
+    0 不展示（geo=0、damage=0 这类是噪声）；SQLite TEXT 列的数字串也算
+    （terraria/oni 的 build_game_db 产物全是 TEXT）。
+    """
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return str(v) if v else None
+    if isinstance(v, str):
+        s = v.strip().replace(",", "")
+        if s.isdigit() and int(s):
+            return v.strip()
+    return None
+
+
 def _search_all_tables(db_path: str, keyword: str,
                        game_key: Optional[str] = None) -> str:
     """在所有表中搜索关键词，返回命中条目的关键字段（供 Agent 直接引用）。"""
@@ -185,12 +213,22 @@ def _search_all_tables(db_path: str, keyword: str,
         for r in rows:
             r = dict(r)
             name = r.get('name') or r.get('title') or '?'
+            # 数值列必须进输出：INFO_COLS 只有文本字段，「Mantis Lords」曾只回
+            # 名字不带 530（EVAL_REDESIGN_PLAN §0 实测），「多少血/几个槽」这类
+            # 问题全靠这里把 hp_base/notch_cost 递到模型手里
+            nums = []
+            for c in sorted(_NUMERIC_COLS):
+                v = _as_num(r.get(c))
+                if v is not None:
+                    nums.append(f"{c}={v}")
             extras = []
             for c in INFO_COLS:
                 v = r.get(c)
                 if v:
                     extras.append(str(v)[:140])
             line = f"  [{table}] {name}"
+            if nums:
+                line += " | " + ", ".join(nums[:4])
             if extras:
                 line += " | " + " | ".join(extras[:2])
             # I-10：条目附章节。模型手里没有「这是第几章」的信息时，
@@ -732,21 +770,20 @@ def query_structured_data(query: str, game: str) -> str:
             if val:
                 # 判断查询是 cost/价格筛选还是 HP/血量筛选
                 is_cost_query = bool(__import__('re').search(r"(?:cost|价格|价|费用|等级|级|格|槽|品质)", q))
-                is_hp_query = bool(__import__('re').search(r"(?:HP|hp|血量|生命|health|强度|战力)", q))
+                is_hp_query = bool(__import__('re').search(r"(?:HP|hp|血|生命|health|强度|战力)", q))
 
-                # 收集所有表的所有数值列名
-                num_cols = ['hp', 'health', 'damage', 'cost', 'buy_price', 'sell_price',
-                            'power', 'defense', 'capacity', 'ram_cost', 'reward_eb',
-                            'reward_xp', 'buy_price', 'top_speed', 'horse_power',
-                            'ammo_capacity', 'armor_penetration', 'weight',
-                            'attack_speed', 'upload_time', 'effective_range']
+                # 候选数值列：各游戏 schema 不同（HK 的 boss 血量在 hp_base，
+                # 旧候选列没有它，导致「HP>500」类筛选对 HK 永远空——§0 实测），
+                # 统一从 _NUMERIC_COLS 取，不存在的列下面会按表再过滤
+                num_cols = sorted(_NUMERIC_COLS)
 
                 if is_hp_query:
-                    priority_cols = ['hp', 'health', 'reward_xp', 'ram_cost']
+                    priority_cols = ['hp', 'hp_base', 'health', 'reward_xp', 'ram_cost']
                 elif is_cost_query:
-                    priority_cols = ['cost', 'buy_price', 'sell_price', 'reward_eb']
+                    priority_cols = ['cost', 'notch_cost', 'buy_price', 'sell_price',
+                                     'reward_eb']
                 else:
-                    priority_cols = ['cost', 'hp', 'health', 'damage']
+                    priority_cols = ['cost', 'hp', 'hp_base', 'health', 'damage']
 
                 # 先按表过滤掉不存在的列：否则每轮会为几十个候选列发无效 SQL，
                 # 把 "no such column" 刷进线上日志（2026-11-16 实测每秒几十行）。
@@ -778,8 +815,11 @@ def query_structured_data(query: str, game: str) -> str:
 
         # Fallback: search all tables
         # 去掉常见疑问词/语气词，提高英文 LIKE 命中率（如「Bubbling Cauldron 有什么用」）
+        # 数值问法也要剥：「Mantis Lords 多少血」不带数字，走不到数值筛选分支，
+        # 剥掉问法后按实体名检索，数值列由 _search_all_tables 直接展示（§0 修复）
         search_q = re.sub(
             r"(有什么用处|有什么用|是什么|有哪些|在哪里|在哪|怎么获得|如何获得|怎么得到|"
+            r"多少血|多少hp|多少生命|多少伤害|多少攻击|多少防御|几个槽|多少槽|多少级|几级|"
             r"多少钱|价格|介绍|资料|攻略|用处|用途|作用|效果|干嘛|物品|道具|装备|武器|角色|"
             r"what is |吗|呢|的|，|。|？)",
             "", q,
