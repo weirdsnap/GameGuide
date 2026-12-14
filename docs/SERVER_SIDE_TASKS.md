@@ -9,12 +9,14 @@
 
 ## P-20261214 运行资产重传完成，重启 API 刷新缓存（2026-12-14）
 
-Mac 侧已用 `vectorstores.sh --entities` 重传全部运行产物（历史重写后首次同步）：
+Mac 侧已用 `vectorstores.sh --all-assets` 重传全部运行产物（历史重写后首次同步）：
 
-- 9 个游戏的**向量库**：内容未变，重新原子替换（旧版保留为 `vectorstore.bak-<TS>`，
+- 10 个游戏的**向量库**：内容未变，重新原子替换（旧版保留为 `vectorstore.bak-<TS>`，
   确认无误后可清理）。均为旧版构建、无 manifest.json，走了警告放行路径；
   下次重建后自动带清单进入强校验（`docs/BUILD_MANIFEST.md`，`d4b77c1`）。
-- 9 个游戏的 `entities.txt` + 全局 `data/entities_vec.npz`：路由实体索引
+- 10 个游戏的 **SQLite 结构化库**（含 HK 的 `hk_data.db`、KCD2 新 schema）：远端替换前
+  已自动保留 `.bak-<TS>`。
+- 10 个游戏的 `entities.txt` + 全局 `data/entities_vec.npz`：路由实体索引
   （12-11 重新导出），`entities.py` 带 `@lru_cache`，**不重启不生效**。
 
 **服务器侧动作**：
