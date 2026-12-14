@@ -43,6 +43,9 @@ def test_write_then_verify_roundtrip(tmp_path):
     assert manifest["kind"] == "vectorstore"
     assert manifest["embedding_model"] == "test-model"
     assert manifest["stats"]["vectors"] == 42
+    # builder 必带 fastembed 版本键（0.5.1 CLS / 0.8.0 mean 向量不同源，
+    # 版本是语义空间身份的一部分）；未安装时为 None 而不是缺键
+    assert "fastembed" in manifest["builder"]
     # 两个产物文件都带 size + sha256
     assert set(manifest["files"]) == {"index.faiss", "index.pkl"}
     for info in manifest["files"].values():

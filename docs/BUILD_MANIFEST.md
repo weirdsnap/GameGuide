@@ -38,7 +38,7 @@ Manifest 是每次构建落在产物目录里的一份小 JSON（`manifest.json`
   "kind": "vectorstore",
   "game": "baldurs_gate3",
   "built_at": "2026-12-14T15:30:00+08:00",
-  "builder": {"host": "macbook", "python": "3.13.x"},
+  "builder": {"host": "macbook", "python": "3.13.x", "fastembed": "0.5.1"},
   "git": {"commit": "ce71c75…", "describe": "ce71c75-dirty"},
   "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
   "chunking": {"chunk_size": 800, "chunk_overlap": 160, "title_prepended": true},
@@ -91,6 +91,7 @@ python3 -m rag_agent.build_manifest verify games/hollow_knight/hk_data.db
 | 检索质量突然退化 | `show` 对比新旧库的 `git.describe` / `chunking` / `stats.chunks`，先确认是不是同参数重建 |
 | 怀疑部署传错版本 | `verify` 线上目录；再对比 Mac 本地同名库的 manifest `files.*.sha256` |
 | 「这库是哪个模型建的」 | 看 `embedding_model`——换模型必须全量重建（AGENTS.md 血泪教训），清单是唯一能事后证明的地方 |
+| 检索/语义路由集体变差但库没动过 | 看 `builder.fastembed`：fastembed 0.5.1（CLS）与 0.8.0（mean）pooling 不同，向量不同源，两端版本必须一致 |
 | dirty 构建混进线上 | `git.describe` 带 `-dirty` 后缀即构建时有未提交改动，追溯时优先怀疑 |
 
 ## 为什么不做 Git LFS / DVC

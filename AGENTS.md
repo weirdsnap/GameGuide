@@ -353,6 +353,13 @@ python scripts/eval/ragas_eval.py --game all --limit 5   # 报告输出到 evalu
 - **切换 embedding 模型后必须全量重建所有向量库**：FAISS 不校验 query 和
   document 向量是否同源，维度相同就能检索但语义空间不同，会静默产生垃圾结果。
   改模型的默认值要同时改 `src/rag_agent/config.py` 和 ingest 脚本里的 fallback。
+- **fastembed 库版本同样是语义空间身份的一部分**：0.5.1 是 CLS pooling，
+  0.8.0 起改 mean pooling——模型名相同，向量也不同源。2026-12-14 实测：
+  服务器 0.8.0 / Mac 0.5.1 漂移，同一字符串「石匠公会」的索引向量与 query
+  向量 cos 仅 0.66（应≈1.0），语义实体路由（min_cos 0.75）全失效。
+  因此 `requirements*.txt` 锁死 `fastembed==0.5.1`，两端必须同版本；
+  升级 fastembed = 换模型 = 全量重建向量库 + `entities_vec.npz`。
+  建库产物的 fastembed 版本记在 manifest 的 `builder.fastembed`，漂移可直接诊断。
 - 向量库构建只能在 Mac 本地做（服务器内存不够），分工详见「运行环境分工」一节。
 - 多轮游戏状态是**每请求**从 `history` 推导的（`multi_agent._game_from_history` →
   LangGraph state 的 `last_game`），没有跨请求全局变量；改这块时注意别把状态塞回进程全局。

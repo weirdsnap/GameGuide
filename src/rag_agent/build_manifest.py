@@ -30,6 +30,7 @@ import platform
 import subprocess
 import sys
 from datetime import datetime, timezone
+from importlib import metadata as importlib_metadata
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -74,6 +75,19 @@ def _file_entry(path: Path) -> dict:
     return {"size": path.stat().st_size, "sha256": _sha256(path)}
 
 
+def _fastembed_version() -> str | None:
+    """建库环境的 fastembed 版本。
+
+    0.5.1（CLS）与 0.8.0（mean）pooling 不同，模型名相同向量也不同源——
+    版本是语义空间身份的一部分，必须进清单（2026-12-14 服务器 0.8.0 /
+    Mac 0.5.1 漂移导致语义路由全失效的实测教训）。未安装返回 None。
+    """
+    try:
+        return importlib_metadata.version("fastembed")
+    except importlib_metadata.PackageNotFoundError:
+        return None
+
+
 def _base_manifest(game_key: str, kind: str, repo_root) -> dict:
     root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent.parent
     return {
@@ -84,6 +98,7 @@ def _base_manifest(game_key: str, kind: str, repo_root) -> dict:
         "builder": {
             "host": platform.node() or "unknown",
             "python": platform.python_version(),
+            "fastembed": _fastembed_version(),
         },
         "git": _git_info(root),
     }
@@ -192,11 +207,14 @@ def _load_manifest(target: Path):
 
 def _summary(manifest: dict) -> str:
     git = manifest.get("git") or {}
+    builder = manifest.get("builder") or {}
     stats = manifest.get("stats") or {}
     lines = [
         f"kind={manifest.get('kind')} game={manifest.get('game')} "
         f"built_at={manifest.get('built_at')}",
         f"  git={git.get('describe') or git.get('commit') or 'unknown'}",
+        f"  builder={builder.get('host')} py{builder.get('python')} "
+        f"fastembed={builder.get('fastembed') or 'unknown'}",
     ]
     if manifest.get("embedding_model"):
         lines.append(f"  model={manifest['embedding_model']}")
