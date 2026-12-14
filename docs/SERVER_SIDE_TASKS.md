@@ -7,6 +7,32 @@
 > 日志/turns 数据分析归服务器侧；`src/rag_agent/`、`tests/`、`scripts/tool|build|fetch|enrich|eval`
 > 归 Mac 侧。交叉修改同一文件时遵守 AGENTS.md 的「防冲突纪律」（开工必拉、push 前再拉）。
 
+## P-20261214-d 数值通道修复 + C1 裁判落地，评测抽集启动（2026-12-14）
+
+Mac 侧已推送两批，随「历史对齐 + fastembed 降版 + 重启」同批生效：
+
+- **`2c71d8f` 数值通道修复**（`tools.py`）：实体命中带数值列、筛选覆盖 hp_base、
+  无数字问法可检索。重启后验证（EVAL_REDESIGN_PLAN §0 的三条实测）：
+  1. 「Mantis Lords 多少血」→ 应答带 hp_base=530（原：未找到）；
+  2. 「查询 Mantis Lords」→ 条目行带数值（原：只回名字）；
+  3. 「hp 800」→ 筛出 Radiance 等（原：HK 恒空）。
+  已知残留：「螳螂领主」纯中文名查英文库仍不中（需 HK 术语表，Mac 侧后续任务）。
+- **`97fdcdc` C1 裁判 + runner**（`scripts/eval/c1_judge.py`）：门禁层就绪，
+  用法 `python scripts/eval/c1_judge.py --game <game> --judge`，
+  报告落 `data/eval/runs/<ts>/`（gitignore）。
+
+**服务器侧评测任务**（EVAL_REDESIGN_PLAN §5/§10 分工）：
+
+1. **golden 抽集**：从 `data/turns/*.jsonl` 的 309 条真实问句全量过一遍，按
+   「游戏 × 意图族 × 结果」归档，每族 1–2 条代表题；失败族全收（29 条非 agent 轮
+   + 2 条点踩）。schema v2 字段见方案 §4，`curated` 占比 ≤20%。
+   产出 `scripts/eval/golden/baldurs_gate3.jsonl` 提交——runner 已就绪，抽到就能跑。
+2. **fastembed 降版后复测**（与 P-20261214-c 同批）：语义路由「石匠公会在哪」
+   应路由 BG3；之前 A/B 结论里「中文专名命中差」的样本值得抽两条复测，
+   分清是真差距还是 0.8.0/0.5.1 漂移的噪声。
+3. 基线（§9）：首次 C1 跑通后把 scores 存 `data/eval/baseline.json`，
+   判据「连续两次恶化」，不看单点。
+
 ## P-20261214-c fastembed 版本统一到 0.5.1（2026-12-14，与上面重启同批做）
 
 服务器 venv 的 fastembed 是 0.8.0（mean pooling），Mac 建库是 0.5.1（CLS）——
