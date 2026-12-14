@@ -7,6 +7,25 @@
 > 日志/turns 数据分析归服务器侧；`src/rag_agent/`、`tests/`、`scripts/tool|build|fetch|enrich|eval`
 > 归 Mac 侧。交叉修改同一文件时遵守 AGENTS.md 的「防冲突纪律」（开工必拉、push 前再拉）。
 
+## P-20261214 运行资产重传完成，重启 API 刷新缓存（2026-12-14）
+
+Mac 侧已用 `vectorstores.sh --entities` 重传全部运行产物（历史重写后首次同步）：
+
+- 9 个游戏的**向量库**：内容未变，重新原子替换（旧版保留为 `vectorstore.bak-<TS>`，
+  确认无误后可清理）。均为旧版构建、无 manifest.json，走了警告放行路径；
+  下次重建后自动带清单进入强校验（`docs/BUILD_MANIFEST.md`，`d4b77c1`）。
+- 9 个游戏的 `entities.txt` + 全局 `data/entities_vec.npz`：路由实体索引
+  （12-11 重新导出），`entities.py` 带 `@lru_cache`，**不重启不生效**。
+
+**服务器侧动作**：
+
+1. `git pull`（注意 12-11 历史已重写：先 `git status` 与 `git log origin/main..HEAD`
+   确认无本地改动/独有提交，再 `git reset --hard origin/main` 对齐，**不要** 直接 pull merge）。
+2. `bash scripts/deploy/api.sh` 重启（向量库与实体索引都是 lru_cache，必须重启）。
+3. 验证：路由冒烟——问「最后之光旅店怎么去」应识别为 BG3（语义实体通道生效标志）；
+  再抽查 1-2 个常规问题确认检索正常。
+4. 清理各 `vectorstore.bak-<TS>` 与 `*.incoming-*` 残留（如有）。
+
 ## P3-1 I-25 L2 progress 事件已落地 Mac 侧（f2fb79f），服务器需转发（2026-11-25）
 
 Mac 侧已完成 `docs/STREAM_UX_PLAN.md` 的 **L2**：`multi_agent.ask_stream` 现在会产出
