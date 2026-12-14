@@ -8,26 +8,32 @@ v2 相对 v1 的两处修正：
   RAGAS 保留，只是位置从「门禁」挪到「离线报告」。
 - v1 的题库是策展驱动（wiki 挑题），方向错了。v2 以线上真实问句为源，策展只做补白。
 
-## 0. 先报一个阻断项：结构化库在服务器上全没了
+## 0. 结构化库回来了，但数值通道是瞎的
 
-`*.db` 已进 `.gitignore`（新口径：构建产物不进 git），reset 到 origin/main 之后，
-10 个游戏的 SQLite 一个都没在：
+背景：`*.db` 已进 `.gitignore`，reset 后 10 个库一度全空（只剩 0 字节 `hk_data.db`）。
+14:06–14:07 用 `--all-assets` 重传后已恢复，实测 `show_database_schema('hollow_knight')`
+列出 bosses 47 / charms 45 / skills 18 / areas 53 / characters 90 / items 22 / enemies 162，
+库本身没问题（`BUILD_MANIFEST` 仍建议补一条 DB 的 sha256，别只靠 `--all-assets` 的记性）。
 
-```
-$ ls games/*/*.db
--rw-r--r-- 1 snap snap 0 Dec 14 14:03 games/hollow_knight/hk_data.db   # 0 字节残壳
+但库回来**不等于**数值能查。三处实测（2026-12-14，`query_structured_data`）：
 
-$ show_database_schema('hollow_knight')  → [Hollow Knight (空洞骑士)] 数据库中没有数据表。
-$ query_structured_data('螳螂领主多少血')  → (数据库中未找到相关内容)
-```
+| 查询 | 返回 |
+|---|---|
+| `螳螂领主` | 未找到相关内容（HK 没有中文术语表，中文名不命中） |
+| `Mantis Lords` | 只回 `[bosses] Mantis Lords`，**不带 530** |
+| `螳螂领主多少血` | 未找到相关内容 |
 
-12-14 那次「运行资产重传」只覆盖 9 个向量库 + `entities.txt` + `entities_vec.npz`
-（22MB，14:02 落地），SQLite 不在其中——`docs/BUILD_MANIFEST.md` 第 93 行自己写了
-「目前清单只覆盖向量库。SQLite（`build_game_db.py`）和实体索引……」。这不是传输失败，
-是清单里压根没这一项。
+根因在 `tools.py` 分两条路径：
 
-补法（Mac 侧）：`build_game_db.py` 重建 → `vectorstores.sh --db --entities <game>` 传库，
-并在 `BUILD_MANIFEST` 里补一条 DB 的 sha256，免得下次再靠记忆。
+1. 带数字的才走「数值筛选」分支（`re.search(r"(\d+)", q)`），而且候选列写死成
+   `hp / health / cost / ...`，HK 的表用的是 `hp_base` → 永远不在候选里。
+2. 不带数字的自然语言问句落到 `_search_all_tables()`，那里只输出
+   `INFO_COLS = {description, effect, where_to_find, ...}` 白名单字段，
+   **数值列根本不在白名单**，所以「多少血」只得到条目名。
+
+后果：中文用户问「多少血/几个槽/几级学」这类，结构化通道给不出数字，只能靠向量检索
+从 wiki 正文里碰（HK zh 块质量本身也差），大概率答不出或编。这不是配比问题，是通道缺陷，
+建议单列一条 issue（服务器侧登记），同时 golden 里必须留一条数值用例长期盯它。
 
 ## 1. 现状盘：四层是真的，L3 是空壳，题库有三份互不相干
 
@@ -150,7 +156,7 @@ A/B 是门禁，C1 是趋势，C2 是可对外讲的标准化数字，D 是取�
   跨游戏混淆）；比例超了说明在拿想象替代用户。
 - HK 的 curated 不限 20%，但整份标 `purpose: data_quality`，不与流量分布混算。
 
-### 5.5 顺手实测到的两条（写进来免得重复踩）
+### 5.5 顺手实测到的三条（写进来免得重复踩）
 
 - `[空洞骑士] 深巢入口在哪里？` 现在 `detect_game` → `hollow_knight 1.0`；
   历史上那几条 route=None 是旧代码，不是现症。
@@ -159,9 +165,16 @@ A/B 是门禁，C1 是趋势，C2 是可对外讲的标准化数字，D 是取�
   → 落菜单」，实体索引上线后行为变了。这属于行为变更：要么给跨游戏通用词
   （长剑/盾牌/法杖…）加黑名单，要么把实体独占的判定门槛抬高。必须有用例锁定期望值，
   否则下次没人记得它曾经落过菜单。
-- 附带一条环境坑：本地直接 `python -c import game_router` 不设 `FASTEMBED_CACHE_PATH`
-  时，语义通道会因 `/tmp/fastembed_cache` 缺 `config.json` 报错并静默退空；
-  跑任何 eval 都得先 export 到 `.cache/fastembed`。
+- 本地直接 `python -c import game_router` 不设 `FASTEMBED_CACHE_PATH` 时，语义通道会因
+  `/tmp/fastembed_cache` 缺 `config.json` 报错并静默退空；跑任何 eval 都得先 export 到
+  `.cache/fastembed`。
+
+### 5.6 数值类为什么不能进核心集
+
+两条理由叠加：① 线上真实分布里数值类只占 7/266（2.6%），用户问的是「在哪/怎么做/任务」；
+② 结构化数值通道现在有缺陷（见 §0），把它当主评测对象会持续产出「必然红」的假信号。
+处理办法：核心集留 1–2 条数值用例（盯通道修复），其余数值题归档到 `purpose: data_quality`
+或直接删。修复后可以把该族的题量补回来。
 
 ## 6. C1 裁判：产品口径的结构化判分
 
@@ -236,4 +249,4 @@ C1/C2 都有 LLM 判分噪声，判据用「连续两次恶化」，不看单点
 2. **核心集重心放 BG3**、HK 降为数据质量对照集——认不认；若坚持 HK 同等地位，
    得先有 HK 的真实问答数据来源（现在只有 6 轮）。
 3. **裁判模型**：DeepSeek Flash 自评有偏（同一个模型判自己答的对错），换一家成本翻倍但更可信。
-4. **顺序**：先补 SQLite 库 → 按 §5 从 309 条抽集 → 上 C1 → 接 C2。
+4. **顺序**：先修/登记数值通道缺陷 → 按 §5 从 309 条抽集 → 上 C1 → 接 C2。
