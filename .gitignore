@@ -1,9 +1,17 @@
-
 api_config.json
 # API 本地配置
+
+# 数据库与部署产物（本地构建，部署脚本同步到服务器）
+*.db
+*.db-shm
+*.db-wal
+games/*/vectorstore/
+games/*/data/entities.txt
+data/entities_vec.npz
+
+# 数据清洗/人工改稿的本地备份（不入库，磁盘保留）
 data/*.bak.*
 data/*.bak.items
-# 数据清洗/人工改稿的本地备份（不入库，磁盘保留）
 *.bak-20*
 data/hallownest_knowledge.llm_merged.md
 data/.llm_merge_cache/
@@ -12,9 +20,6 @@ data/phase2_fixed.jsonl
 data/phase2_merged.jsonl
 *.egg-info/
 .env
-games/*/vectorstore/
-*.db-shm
-*.db-wal
 # IDE
 .idea/
 *.log

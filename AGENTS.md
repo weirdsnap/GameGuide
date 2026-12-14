@@ -175,13 +175,31 @@ README 的结构说明滞后于代码，如有出入以本文件和实际代码�
   `turns_report.py` 边界：`--days 0`、缺 `ts` 的记录会 KeyError。
 - Caddy 反代 `https://api.weirdsnap.top` → `localhost:8765`（见 `Caddyfile`）。
 
-### 两端协作流水线（向量库更新）
+### 两端协作流水线（运行产物更新）
 
 ```
 Mac: fetch/ → build/ → enrich/(可选) → tool/mac_prepare_build.sh(建库+自检)
-     → deploy/vectorstores.sh(scp 上传)
+     → deploy/vectorstores.sh(scp 上传向量库/SQLite/实体索引)
 服务器: deploy/api.sh(重启，因 _load_vectorstore 有 lru_cache，不重启不生效)
 ```
+
+- 向量库、SQLite 数据库、`entities.txt`、`entities_vec.npz` 均是构建产物，
+  本地保留、不得提交 Git；历史中的旧版本也不应作为运行数据传播。
+- 默认部署向量库：`bash scripts/deploy/vectorstores.sh [游戏名...]`
+- 同时部署数据库和实体索引：
+  `bash scripts/deploy/vectorstores.sh --all-assets [游戏名...]`
+- 数据库按各游戏 registry 中的 `db_file` 路径同步，远端替换前会保留 `.bak-时间戳`。
+
+**Git 大文件历史清理（2026-12-11）**：已从所有提交历史移除 `*.db`、
+`games/*/vectorstore/**`、旧根路径 `vectorstore/**`、`data/entities_vec.npz` 和
+`games/*/data/entities.txt`。这些运行资产仍保留在 Mac 本地，部署时用
+`scripts/deploy/vectorstores.sh --all-assets` 同步，不再通过 Git 分发。
+重写前备份保存在 Mac 仓库同级目录 `GameGuide-history-backup-20261209-150358/`
+（包含全 refs bundle、mirror clone 和工作区补丁）。重写后本地提交历史仍需
+以旧远端 `main` 的 SHA 做 `--force-with-lease` 更新；更新成功后其他工作副本
+必须重新克隆，或备份本地改动后硬重置到新 `origin/main`，禁止把旧历史再次推回。
+服务器侧同步前必须先把现有数据库、向量库和实体索引复制到仓库外安全目录；
+重置/重克隆代码后再恢复或用部署脚本传入，不能让 Git 清理步骤删除线上运行资产。
 
 ## 常用命令
 
@@ -210,6 +228,9 @@ python3 scripts/eval/glossary_probe.py --suite
 
 # 部署向量库到服务器（scp，SSH 密码只需输一次），再重启 API
 bash scripts/deploy/vectorstores.sh [游戏名...]
+
+# 预览将传输的资源，不建立 SSH
+bash scripts/deploy/vectorstores.sh --all-assets --dry-run [游戏名...]
 
 # 重建某游戏的 SQLite 结构化库
 python scripts/build/build_game_db.py --game <game>
@@ -280,9 +301,9 @@ python scripts/eval/ragas_eval.py --game all --limit 5   # 报告输出到 evalu
      生成 `games/<dir>/data/entities.txt`（合并 FAISS title + DB name + glossary 中文键）
      和全局向量索引 `data/entities_vec.npz`（语义通道，救译名变体），
      让库里有名字的实体自动获得路由能力（`detect_game` 实体通道，
-     见 docs/ROUTING_ENTITY_INDEX_PLAN.md）。**entities.txt 和 entities_vec.npz
-     都要提交进 git**——服务器无法自己导出（FAISS 不在 git、跑不动 fastembed），
-     靠 pull 获得。注意它们是派生文件，重新采集/建库后要重跑 export 刷新。
+     见 docs/ROUTING_ENTITY_INDEX_PLAN.md）。`entities.txt` 和 `entities_vec.npz`
+     都是派生产物：本地保留、不提交 Git，重新采集/建库后重跑 export 刷新，
+     再用 `scripts/deploy/vectorstores.sh --entities` 同步到服务器。
 - 脚本入口必须先 `sys.path.insert(.../src)` 再 `import rag_agent`。反了会直接
   `ModuleNotFoundError`（`ingest_game.py`/`wiki.py` 曾踩过），
   `tests/test_script_entrypoints.py` 会从任意 cwd 跑 `--help` 冒烟。
