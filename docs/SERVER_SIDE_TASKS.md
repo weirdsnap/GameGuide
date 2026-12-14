@@ -17,6 +17,13 @@ Mac 侧已推送两批，随「历史对齐 + fastembed 降版 + 重启」同批
   2. 「查询 Mantis Lords」→ 条目行带数值（原：只回名字）；
   3. 「hp 800」→ 筛出 Radiance 等（原：HK 恒空）。
   已知残留：「螳螂领主」纯中文名查英文库仍不中（需 HK 术语表，Mac 侧后续任务）。
+
+  **服务器侧已验（2026-12-15 00:05，API 重启到 773185d 后直调 `query_structured_data`
+  实跑、不经 LLM）**：三条均转绿——「Mantis Lords 多少血」→ `hp_base=530`；
+  「查询 Mantis Lords」→ 条目行带 `hp_base=530`；「hp 800」→ Absolute Radiance 2200 /
+  Failed Champion 1100 / Hive Knight 800 + Lost Kin hp=1150。残留确认：「螳螂领主 多少血」
+  仍回未找到。语义路由「石匠公会在哪」→ `baldurs_gate3 1.0`（实体通道恢复）。
+  仍存在的跨游戏误判：「伤害最高的长剑」→ `baldurs_gate3 1.0`（I-35，待拍板）。
 - **`97fdcdc` C1 裁判 + runner**（`scripts/eval/c1_judge.py`）：门禁层就绪，
   用法 `python scripts/eval/c1_judge.py --game <game> --judge`，
   报告落 `data/eval/runs/<ts>/`（gitignore）。
