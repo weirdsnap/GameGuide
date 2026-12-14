@@ -6,6 +6,7 @@
 """
 
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -234,13 +235,14 @@ def test_filter_turns_same_second_does_not_drop_rows():
 # ====== I/O ======
 
 def test_load_turns_filters_by_day_and_skips_bad_lines(tmp_path):
-    day = report.day_of(1795365000)
+    now = int(time.time())                 # 窗口是相对「现在」算的，ts 必须跟着走
+    day = report.day_of(now)
     path = tmp_path / f"{day}.jsonl"
     path.write_text(
-        '{"ts": 1795365000, "ip": "1.2.3.4", "game": "hollow_knight"}\n'
+        f'{{"ts": {now}, "ip": "1.2.3.4", "game": "hollow_knight"}}\n'
         'not-json-at-all\n'
         "\n"
-        '{"ts": 1795365001, "ip": "127.0.0.1", "game": "hollow_knight"}\n',
+        f'{{"ts": {now + 1}, "ip": "127.0.0.1", "game": "hollow_knight"}}\n',
         encoding="utf-8",
     )
     records = report.load_turns(7, directory=tmp_path)
@@ -258,10 +260,19 @@ def test_load_turns_ignores_old_files_outside_window(tmp_path):
 
 
 def test_load_feedback_reads_files(tmp_path):
-    day = report.day_of(1795365000)
+    now = int(time.time())
+    day = report.day_of(now)
     (tmp_path / f"{day}.jsonl").write_text(
-        '{"ts": 1795365000, "turn_id": "a", "rating": -1}\n', encoding="utf-8")
+        f'{{"ts": {now}, "turn_id": "a", "rating": -1}}\n', encoding="utf-8")
     assert len(report.load_feedback(7, directory=tmp_path)) == 1
+
+
+def test_day_cutoff_uses_fixed_shanghai_offset():
+    """cutoff 与文件名写入口径一致（固定 +8）：跨零点当天文件不能被排除。"""
+    now = int(time.time())
+    cutoff = report._day_cutoff(1)
+    assert cutoff == report.day_of(now)
+    assert report._day_cutoff(None) is None
 
 
 def test_redact_ip_handles_missing_and_ipv6():
