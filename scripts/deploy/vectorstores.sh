@@ -6,6 +6,7 @@
 #   bash scripts/deploy/vectorstores.sh [选项] [全部|游戏名...]
 #
 # 默认只传向量库；数据库和实体索引可按需叠加。
+# 向量库带 manifest.json 时，切换前会在服务器侧核对 size/sha256（拒绝传坏的库上线）。
 #   --db             同时传 SQLite 数据库
 #   --entities       同时传 entities.txt 和全局 entities_vec.npz
 #   --all-assets     同时传向量库、数据库、实体索引
@@ -153,6 +154,28 @@ for game in "${TARGETS[@]}"; do
             remote_dir="${REMOTE_ROOT}/games/${game}"
             ssh -S "${SOCKET}" "${SERVER}" "mkdir -p '${remote_dir}'"
             scp -o ControlPath="${SOCKET}" -rC "${src}" "${SERVER}:${incoming}"
+            # 完整性校验（docs/BUILD_MANIFEST.md）：有 manifest 就严格核对
+            # size/sha256，不符拒绝切换；没有（旧版构建）警告放行，建议尽快重建
+            if [ -f "${src}/manifest.json" ]; then
+                echo "  🔍 校验 manifest..."
+                if ! ssh -S "${SOCKET}" "${SERVER}" \
+                    "python3 - '${REMOTE_ROOT}' '${incoming}'" <<'PY'
+import sys
+root, target = sys.argv[1:3]
+sys.path.insert(0, root + "/src")
+from rag_agent.build_manifest import verify_manifest
+problems = verify_manifest(target)
+for p in problems:
+    print("    ❌ " + p, flush=True)
+sys.exit(1 if problems else 0)
+PY
+                then
+                    echo "  ❌ 校验失败，未切换：incoming 目录留在服务器上待排查" >&2
+                    exit 1
+                fi
+            else
+                echo "  ⚠️  本地无 manifest.json（旧版构建），跳过完整性校验，建议重建"
+            fi
             ssh -S "${SOCKET}" "${SERVER}" \
               "set -e; cd '${remote_dir}'; rm -rf 'vectorstore.bak-${TS}'; [ ! -d vectorstore ] || mv vectorstore 'vectorstore.bak-${TS}'; mv 'vectorstore.incoming-${TS}' vectorstore"
             echo "  ✅ 向量库已原子替换"

@@ -264,6 +264,21 @@ def build_vectorstore(game_key: str):
     vs2 = FAISS.load_local(vectorstore_dir, embed_model, allow_dangerous_deserialization=True)
     print(f"  ✅ 验证通过: {vs2.index.ntotal} 个向量")
 
+    # 构建清单：来源（git/模型/参数）+ 完整性（sha256），部署侧据此校验（docs/BUILD_MANIFEST.md）
+    from rag_agent.build_manifest import write_manifest
+    write_manifest(
+        game_key, vectorstore_dir,
+        model_name=model_name,
+        stats={
+            "docs_en": len(docs) - len(zh_docs),
+            "docs_zh": len(zh_docs),
+            "chunks": len(chunks),
+            "vectors": vs2.index.ntotal,
+        },
+        chunking={"chunk_size": 800, "chunk_overlap": 160, "title_prepended": True},
+    )
+    print(f"  📋 manifest 已写入: {vectorstore_dir}/manifest.json")
+
 
 def main():
     parser = argparse.ArgumentParser(description="构建游戏向量库")

@@ -73,7 +73,8 @@ src/rag_agent/           # 核心包（sys.path 插入 src/ 后按 rag_agent.xxx
   ├── vectorstore.py     # FAISS 构建/加载（lru_cache）、文档切分、wiki 文档解析、
   │                      # prepend_title_to_chunks（标题前置，建库契约）
   ├── guard.py           # 问句护栏（进度轴 S3）：追问的专名子集检查 + 槽位限制
-  └── evidence.py        # 进度证据抽取（S2）：arrival/howto/reverse/explicit + 冲突合并/重置
+  ├── evidence.py        # 进度证据抽取（S2）：arrival/howto/reverse/explicit + 冲突合并/重置
+  └── build_manifest.py  # 构建清单：产物来源（git/模型/参数）+ sha256 校验（docs/BUILD_MANIFEST.md）
 games/<game>/            # 每游戏数据目录：
   ├── data/wiki_data.md      # 英文 Wiki 正文（构建向量库的输入）
   ├── data/wiki_data_zh.md   # 中文 Wiki（仅 hollow_knight/oni/terraria/va11halla）
@@ -189,6 +190,9 @@ Mac: fetch/ → build/ → enrich/(可选) → tool/mac_prepare_build.sh(建库+
 - 同时部署数据库和实体索引：
   `bash scripts/deploy/vectorstores.sh --all-assets [游戏名...]`
 - 数据库按各游戏 registry 中的 `db_file` 路径同步，远端替换前会保留 `.bak-时间戳`。
+- 向量库带 `manifest.json`（构建时由 ingest/mac_build 自动写入）时，scp 后先在
+  服务器侧核对 size/sha256 再原子切换，校验失败拒绝上线（docs/BUILD_MANIFEST.md）；
+  无清单的旧版库警告放行，建议重建出带清单的库。
 
 **Git 大文件历史清理（2026-12-11）**：已从所有提交历史移除 `*.db`、
 `games/*/vectorstore/**`、旧根路径 `vectorstore/**`、`data/entities_vec.npz` 和
