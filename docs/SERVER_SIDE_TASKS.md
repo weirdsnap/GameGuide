@@ -7,6 +7,17 @@
 > 日志/turns 数据分析归服务器侧；`src/rag_agent/`、`tests/`、`scripts/tool|build|fetch|enrich|eval`
 > 归 Mac 侧。交叉修改同一文件时遵守 AGENTS.md 的「防冲突纪律」（开工必拉、push 前再拉）。
 
+## P-20261214-c fastembed 版本统一到 0.5.1（2026-12-14，与上面重启同批做）
+
+服务器 venv 的 fastembed 是 0.8.0（mean pooling），Mac 建库是 0.5.1（CLS）——
+模型名相同但向量不同源，实测语义实体路由全失效（「石匠公会」索引/query cos 0.66 < 0.75 阈值）。
+Mac 侧已锁 `requirements*.txt` 为 `fastembed==0.5.1`（`88cd6dc`）。
+
+**服务器侧动作**：`git reset --hard origin/main` 后 `pip install -r requirements.txt`
+（会把 fastembed 降回 0.5.1），再随 P-20261214 一起重启 API。
+**不需要重建任何数据**——线上产物本来就是 Mac 用 0.5.1 建的，版本对齐后即恢复同源。
+验证：问「石匠公会在哪」应路由到 BG3（语义通道恢复的标志）。
+
 ## P-20261214-b 运行时数据备份策略（提案，2026-12-14）
 
 构建产物已全面接入 manifest 校验（`docs/BUILD_MANIFEST.md`，Mac 侧完成）。
