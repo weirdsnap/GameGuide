@@ -66,7 +66,14 @@ TABLE_KINDS = {
     "weapons": "weapon",
     "locations": "location",
     "quests": "quest",
-    # BFV 专用表（其他游戏没有这些表，SELECT 失败会静默跳过）
+    # HK 专用表（其他游戏没有这些表，SELECT 失败会静默跳过）
+    "charms": "item",
+    "skills": "skill",
+    "areas": "location",
+    "enemies": "enemy",
+    # KCD2 英拼 armour
+    "armour": "armor",
+    # BFV 专用表
     "vehicles": "item",
     "maps": "location",
     "gadgets": "item",
