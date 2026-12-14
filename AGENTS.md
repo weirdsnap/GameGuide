@@ -190,9 +190,10 @@ Mac: fetch/ → build/ → enrich/(可选) → tool/mac_prepare_build.sh(建库+
 - 同时部署数据库和实体索引：
   `bash scripts/deploy/vectorstores.sh --all-assets [游戏名...]`
 - 数据库按各游戏 registry 中的 `db_file` 路径同步，远端替换前会保留 `.bak-时间戳`。
-- 向量库带 `manifest.json`（构建时由 ingest/mac_build 自动写入）时，scp 后先在
-  服务器侧核对 size/sha256 再原子切换，校验失败拒绝上线（docs/BUILD_MANIFEST.md）；
-  无清单的旧版库警告放行，建议重建出带清单的库。
+- 构建产物带清单（构建时自动写入：向量库是目录内 `manifest.json`，SQLite/实体索引
+  是产物旁的 `<文件名>.manifest.json` sidecar）时，scp 后先在服务器侧核对
+  size/sha256 再原子切换，校验失败拒绝上线（docs/BUILD_MANIFEST.md）；
+  无清单的旧版产物警告放行并清理远端残留旧清单，建议重建出带清单的产物。
 
 **Git 大文件历史清理（2026-12-11）**：已从所有提交历史移除 `*.db`、
 `games/*/vectorstore/**`、旧根路径 `vectorstore/**`、`data/entities_vec.npz` 和

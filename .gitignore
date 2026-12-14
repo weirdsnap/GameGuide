@@ -8,6 +8,8 @@ api_config.json
 games/*/vectorstore/
 games/*/data/entities.txt
 data/entities_vec.npz
+# 构建清单：描述本地构建产物的元数据（docs/BUILD_MANIFEST.md），随产物走不入库
+*.manifest.json
 
 # 数据清洗/人工改稿的本地备份（不入库，磁盘保留）
 data/*.bak.*

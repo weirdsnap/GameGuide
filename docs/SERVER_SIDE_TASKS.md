@@ -7,6 +7,23 @@
 > 日志/turns 数据分析归服务器侧；`src/rag_agent/`、`tests/`、`scripts/tool|build|fetch|enrich|eval`
 > 归 Mac 侧。交叉修改同一文件时遵守 AGENTS.md 的「防冲突纪律」（开工必拉、push 前再拉）。
 
+## P-20261214-b 运行时数据备份策略（提案，2026-12-14）
+
+构建产物已全面接入 manifest 校验（`docs/BUILD_MANIFEST.md`，Mac 侧完成）。
+剩下唯一**不可重建**的数据是服务器上的运行时数据：
+
+- `data/turns/*.jsonl`、`data/feedback/*.jsonl`（用户问答/反馈留档，分析的唯一原料）
+- `data/sessions.db`（会话/turn 存储，I-23）
+- `data/blog.db`（博客访问统计）
+
+建议（服务器侧实现，量很小，成本几乎为零）：
+
+1. 每日 cron：`sqlite3 data/sessions.db ".backup data/backups/sessions-$(date +%F).db"`
+   （blog.db 同理）+ `tar czf` 打包近两天有变更的 turns/feedback JSONL；
+2. 保留 30 天滚动清理；
+3. 可选：rsync 回 Mac 或传对象存储做异地。
+4. 落盘后把保留期/路径口径补进 AGENTS.md 安全注意事项一节。
+
 ## P-20261214 运行资产重传完成，重启 API 刷新缓存（2026-12-14）
 
 Mac 侧已用 `vectorstores.sh --all-assets` 重传全部运行产物（历史重写后首次同步）：

@@ -124,6 +124,10 @@ def export_one(game_key: str, cfg: dict) -> Path:
 
     out = data_dir / "entities.txt"
     out.write_text("\n".join(sorted(clean)) + "\n", encoding="utf-8")
+    # 构建清单（docs/BUILD_MANIFEST.md）：sidecar 随 entities.txt 一起 scp，
+    # 部署侧据此核对 sha256
+    from rag_agent.build_manifest import write_file_manifest
+    write_file_manifest(game_key, out, kind="entities", stats={"terms": len(clean)})
     print(f"✅ {game_key}: {len(clean)} 个实体词 → {out.relative_to(ROOT)}")
     return out
 
@@ -156,6 +160,16 @@ def export_vectors() -> Path:
     out = ROOT / "data" / "entities_vec.npz"
     np.savez_compressed(out, terms=np.array(terms), games=np.array(games),
                         vecs=vecs)
+    # 构建清单（docs/BUILD_MANIFEST.md）：向量索引与 embedding 模型同源，
+    # 换模型必须重导，模型名必须进清单
+    import os
+    from rag_agent.build_manifest import write_file_manifest
+    from rag_agent.config import FASTEMBED_MODEL
+    write_file_manifest(
+        "global", out, kind="entities_vec",
+        stats={"terms": len(terms)},
+        embedding_model=os.environ.get("FASTEMBED_MODEL", FASTEMBED_MODEL),
+    )
     print(f"✅ 向量索引 → {out.relative_to(ROOT)} "
           f"({out.stat().st_size/1e6:.1f}MB, {len(terms)} 词)")
     return out

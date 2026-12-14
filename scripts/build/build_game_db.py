@@ -1571,10 +1571,46 @@ def main():
     if args.game == "all":
         for name, builder in games.items():
             builder()
+            _write_db_manifest(name)
     else:
         games[args.game]()
+        _write_db_manifest(args.game)
 
     print("\n🎉 全部完成！")
+
+
+# 各 builder 的产物路径（与其 cfg["output"] 保持一致；registry 的
+# GAME_DB_MAPPING 键名与这里的游戏名不完全一致，bfv→battlefield5，故单列）
+_DB_OUTPUTS = {
+    "terraria": GAMES_DIR / "terraria" / "terraria_data.db",
+    "oni": GAMES_DIR / "oni" / "oni_data.db",
+    "silksong": GAMES_DIR / "silksong" / "silksong_data.db",
+    "kcd2": GAMES_DIR / "kcd2" / "kcd2_data.db",
+    "bfv": GAMES_DIR / "battlefield5" / "battlefield5_data.db",
+}
+
+
+def _write_db_manifest(game_name: str) -> None:
+    """构建后写 sidecar 清单（docs/BUILD_MANIFEST.md）：
+    随 DB 一起 scp，部署侧在替换前核对 size/sha256。"""
+    if str(PROJECT_ROOT / "src") not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT / "src"))
+    from rag_agent.build_manifest import write_file_manifest
+
+    db_path = _DB_OUTPUTS[game_name]
+    conn = sqlite3.connect(str(db_path))
+    try:
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")]
+        total = sum(
+            conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+            for t in tables if t != "sqlite_sequence"
+        )
+    finally:
+        conn.close()
+    write_file_manifest(game_name, db_path, kind="sqlite",
+                        stats={"tables": len(tables), "rows": total})
+    print(f"  📋 manifest → {db_path.name}.manifest.json")
 
 
 if __name__ == "__main__":

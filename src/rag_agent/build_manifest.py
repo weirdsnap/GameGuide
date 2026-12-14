@@ -1,21 +1,27 @@
-"""构建清单（manifest）— 向量库等构建产物的「身份证 + 质检单」。
+"""构建清单（manifest）— 构建产物的「身份证 + 质检单」。
 
-每次构建在产物目录里落一份 manifest.json，回答三个问题：
-  - 这是什么：游戏、产物类型、文档/分块/向量数量；
-  - 谁建的：代码 commit（含 dirty 标记）、embedding 模型、切分参数、
-    构建时间与构建机；
-  - 怎么验证：产物各文件的 size + sha256。
+每次构建给产物落一份清单，回答三个问题：
+  - 这是什么：游戏、产物类型、文档/分块/向量/行数等数量；
+  - 谁建的：代码 commit（含 dirty 标记）、embedding 模型（如涉及）、
+    切分参数、构建时间与构建机；
+  - 怎么验证：产物文件的 size + sha256。
+
+两类产物，两种布局：
+  - 目录型（vectorstore）：清单是目录里的 manifest.json，
+    哈希 index.faiss / index.pkl 两个文件；
+  - 单文件型（SQLite、entities.txt、entities_vec.npz）：清单是产物旁的
+    <文件名>.manifest.json（sidecar），哈希产物本身。
 
 部署侧（vectorstores.sh）在原子切换前调 verify_manifest 校验 incoming
-目录：文件缺失 / 大小不符 / 哈希不符一律拒绝切换，scp 传坏或传混版本
+产物：文件缺失 / 大小不符 / 哈希不符一律拒绝切换，scp 传坏或传混版本
 不会上线。
 
 本模块只用标准库：校验跑在服务器上（2 核小机，不装项目依赖），
 通过 `sys.path.insert(0, "<repo>/src")` 后直接 import 使用。
 
 命令行：
-  python3 -m rag_agent.build_manifest verify <目录>   # 校验，有问题退出码 1
-  python3 -m rag_agent.build_manifest show <目录>     # 打印清单摘要
+  python3 -m rag_agent.build_manifest verify <目录|文件>   # 校验，有问题退出码 1
+  python3 -m rag_agent.build_manifest show <目录|文件>     # 打印清单摘要
 """
 
 import hashlib
@@ -28,8 +34,10 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 MANIFEST_NAME = "manifest.json"
+# 单文件产物的 sidecar 后缀：<产物名>.manifest.json
+SIDECAR_SUFFIX = ".manifest.json"
 
-# 校验时实际核对哈希的文件（FAISS save_local 的产物）
+# 目录型产物校验时实际核对哈希的文件（FAISS save_local 的产物）
 HASHED_FILES = ("index.faiss", "index.pkl")
 
 
@@ -62,29 +70,15 @@ def _git_info(root: Path) -> dict:
     }
 
 
-def write_manifest(game_key: str, directory, *,
-                   model_name: str,
-                   stats: dict,
-                   chunking: dict | None = None,
-                   repo_root=None) -> Path:
-    """在产物目录写入 manifest.json，返回清单路径。
+def _file_entry(path: Path) -> dict:
+    return {"size": path.stat().st_size, "sha256": _sha256(path)}
 
-    stats 至少带 chunks / vectors；docs_en、docs_zh、docs_struct 有就传。
-    chunking 记录切分参数（chunk_size/overlap/是否前置标题），检索质量
-    回归排查时第一眼就看它和 embedding 模型。
-    """
-    directory = Path(directory)
+
+def _base_manifest(game_key: str, kind: str, repo_root) -> dict:
     root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent.parent
-
-    files = {}
-    for name in HASHED_FILES:
-        p = directory / name
-        if p.is_file():
-            files[name] = {"size": p.stat().st_size, "sha256": _sha256(p)}
-
-    manifest = {
+    return {
         "schema": SCHEMA_VERSION,
-        "kind": "vectorstore",
+        "kind": kind,
         "game": game_key,
         "built_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "builder": {
@@ -92,35 +86,89 @@ def write_manifest(game_key: str, directory, *,
             "python": platform.python_version(),
         },
         "git": _git_info(root),
-        "embedding_model": model_name,
-        "chunking": chunking or {},
-        "stats": dict(stats),
-        "files": files,
     }
-    out = directory / MANIFEST_NAME
-    out.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-                   encoding="utf-8")
-    return out
 
 
-def verify_manifest(directory) -> list[str]:
-    """校验目录内产物与 manifest.json 一致。返回问题列表，空列表 = 通过。"""
+def _write_json(path: Path, manifest: dict) -> Path:
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def write_manifest(game_key: str, directory, *,
+                   model_name: str,
+                   stats: dict,
+                   chunking: dict | None = None,
+                   repo_root=None) -> Path:
+    """目录型产物（向量库）：在目录内写 manifest.json，返回清单路径。
+
+    stats 至少带 chunks / vectors；docs_en、docs_zh、docs_struct 有就传。
+    chunking 记录切分参数（chunk_size/overlap/是否前置标题），检索质量
+    回归排查时第一眼就看它和 embedding 模型。
+    """
     directory = Path(directory)
-    manifest_path = directory / MANIFEST_NAME
+    manifest = _base_manifest(game_key, "vectorstore", repo_root)
+    manifest["embedding_model"] = model_name
+    manifest["chunking"] = chunking or {}
+    manifest["stats"] = dict(stats)
+    manifest["files"] = {
+        name: _file_entry(directory / name)
+        for name in HASHED_FILES if (directory / name).is_file()
+    }
+    return _write_json(directory / MANIFEST_NAME, manifest)
+
+
+def write_file_manifest(game_key: str, file_path, *,
+                        kind: str,
+                        stats: dict | None = None,
+                        embedding_model: str | None = None,
+                        repo_root=None) -> Path:
+    """单文件产物（SQLite / entities.txt / entities_vec.npz）：
+    在产物旁写 <文件名>.manifest.json，返回清单路径。
+
+    kind 取值约定："sqlite" / "entities" / "entities_vec"。
+    entities_vec 依赖 embedding 模型（换模型必须重导），必须传 embedding_model。
+    """
+    file_path = Path(file_path)
+    manifest = _base_manifest(game_key, kind, repo_root)
+    if embedding_model:
+        manifest["embedding_model"] = embedding_model
+    manifest["stats"] = dict(stats or {})
+    manifest["files"] = {file_path.name: _file_entry(file_path)}
+    return _write_json(file_path.with_name(file_path.name + SIDECAR_SUFFIX),
+                       manifest)
+
+
+def sidecar_path(file_path) -> Path:
+    """单文件产物对应的清单路径（<文件名>.manifest.json）。"""
+    file_path = Path(file_path)
+    return file_path.with_name(file_path.name + SIDECAR_SUFFIX)
+
+
+def verify_manifest(target) -> list[str]:
+    """校验产物与清单一致。target 可以是目录（向量库）或产物文件本身
+    （SQLite/entities 等，清单取其旁 sidecar）。返回问题列表，空列表 = 通过。"""
+    target = Path(target)
+    if target.is_dir():
+        manifest_path = target / MANIFEST_NAME
+        base = target
+    else:
+        manifest_path = sidecar_path(target)
+        base = target.parent
     if not manifest_path.is_file():
-        return [f"缺少 {MANIFEST_NAME}（旧版构建产物无清单，无法校验来源与完整性）"]
+        return [f"缺少清单 {manifest_path.name}（旧版构建产物，无法校验来源与完整性）"]
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        return [f"{MANIFEST_NAME} 解析失败: {e}"]
+        return [f"{manifest_path.name} 解析失败: {e}"]
 
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
-        return [f"{MANIFEST_NAME} 缺少 files 段"]
+        return [f"{manifest_path.name} 缺少 files 段"]
 
     problems = []
     for name, expect in files.items():
-        p = directory / name
+        p = base / name
         if not p.is_file():
             problems.append(f"{name}: 文件缺失")
             continue
@@ -135,16 +183,26 @@ def verify_manifest(directory) -> list[str]:
     return problems
 
 
+def _load_manifest(target: Path):
+    manifest_path = (target / MANIFEST_NAME) if target.is_dir() else sidecar_path(target)
+    if not manifest_path.is_file():
+        return None
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
 def _summary(manifest: dict) -> str:
     git = manifest.get("git") or {}
     stats = manifest.get("stats") or {}
-    return (
-        f"game={manifest.get('game')} built_at={manifest.get('built_at')}\n"
-        f"  git={git.get('describe') or git.get('commit') or 'unknown'}\n"
-        f"  model={manifest.get('embedding_model')}\n"
-        f"  stats={json.dumps(stats, ensure_ascii=False)}\n"
-        f"  files={list((manifest.get('files') or {}).keys())}"
-    )
+    lines = [
+        f"kind={manifest.get('kind')} game={manifest.get('game')} "
+        f"built_at={manifest.get('built_at')}",
+        f"  git={git.get('describe') or git.get('commit') or 'unknown'}",
+    ]
+    if manifest.get("embedding_model"):
+        lines.append(f"  model={manifest['embedding_model']}")
+    lines.append(f"  stats={json.dumps(stats, ensure_ascii=False)}")
+    lines.append(f"  files={list((manifest.get('files') or {}).keys())}")
+    return "\n".join(lines)
 
 
 def main(argv=None) -> int:
@@ -152,15 +210,15 @@ def main(argv=None) -> int:
     if len(args) != 2 or args[0] not in ("verify", "show"):
         print(__doc__)
         return 2
-    cmd, directory = args
+    cmd, target = args
     if cmd == "show":
-        manifest_path = Path(directory) / MANIFEST_NAME
-        if not manifest_path.is_file():
-            print(f"❌ 缺少 {MANIFEST_NAME}")
+        manifest = _load_manifest(Path(target))
+        if manifest is None:
+            print("❌ 缺少清单")
             return 1
-        print(_summary(json.loads(manifest_path.read_text(encoding="utf-8"))))
+        print(_summary(manifest))
         return 0
-    problems = verify_manifest(directory)
+    problems = verify_manifest(target)
     if problems:
         for p in problems:
             print(f"❌ {p}")

@@ -1,4 +1,5 @@
-"""build_manifest 单元测试：写入/校验回环、损坏检出、缺文件、缺清单、非 git 目录兜底。"""
+"""build_manifest 单元测试：写入/校验回环、损坏检出、缺文件、缺清单、
+非 git 目录兜底；目录型（向量库）与单文件型（SQLite/entities）两种布局。"""
 
 import json
 import sys
@@ -9,7 +10,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from rag_agent.build_manifest import (
-    MANIFEST_NAME, main, verify_manifest, write_manifest,
+    MANIFEST_NAME, main, sidecar_path, verify_manifest, write_file_manifest,
+    write_manifest,
 )
 
 
@@ -38,6 +40,7 @@ def test_write_then_verify_roundtrip(tmp_path):
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["game"] == "hollow_knight"
+    assert manifest["kind"] == "vectorstore"
     assert manifest["embedding_model"] == "test-model"
     assert manifest["stats"]["vectors"] == 42
     # 两个产物文件都带 size + sha256
@@ -123,3 +126,84 @@ def test_cli_show(tmp_path, capsys):
 
 def test_cli_usage_error(capsys):
     assert main(["bogus"]) == 2
+
+
+# ══════ 单文件型产物（SQLite / entities.txt / entities_vec.npz）══════
+
+def _make_db_file(tmp_path: Path) -> Path:
+    db = tmp_path / "hk_data.db"
+    db.write_bytes(b"fake-sqlite" * 2048)
+    return db
+
+
+def test_file_manifest_roundtrip(tmp_path):
+    db = _make_db_file(tmp_path)
+    manifest_path = write_file_manifest(
+        "hollow_knight", db, kind="sqlite",
+        stats={"tables": 5, "rows": 1234}, repo_root=tmp_path,
+    )
+    # sidecar 布局：<产物名>.manifest.json，与产物同目录
+    assert manifest_path == db.with_name("hk_data.db.manifest.json")
+    assert sidecar_path(db) == manifest_path
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["kind"] == "sqlite"
+    assert manifest["stats"]["rows"] == 1234
+    assert set(manifest["files"]) == {"hk_data.db"}
+
+    # 校验入口传产物文件本身（部署侧的姿势）
+    assert verify_manifest(db) == []
+
+
+def test_file_manifest_embedding_model_recorded(tmp_path):
+    """entities_vec 依赖 embedding 模型（换模型必须重导），模型名必须进清单。"""
+    npz = tmp_path / "entities_vec.npz"
+    npz.write_bytes(b"fake-npz" * 1024)
+    manifest_path = write_file_manifest(
+        "global", npz, kind="entities_vec",
+        stats={"terms": 100}, embedding_model="test-model", repo_root=tmp_path,
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["embedding_model"] == "test-model"
+
+
+def test_file_manifest_detects_corruption(tmp_path):
+    db = _make_db_file(tmp_path)
+    write_file_manifest("hollow_knight", db, kind="sqlite", repo_root=tmp_path)
+    data = bytearray(db.read_bytes())
+    data[-1] ^= 0xFF
+    db.write_bytes(bytes(data))
+
+    problems = verify_manifest(db)
+    assert len(problems) == 1
+    assert "sha256" in problems[0]
+
+
+def test_file_manifest_missing_sidecar(tmp_path):
+    db = _make_db_file(tmp_path)
+    problems = verify_manifest(db)
+    assert len(problems) == 1
+    assert "缺少清单" in problems[0]
+
+
+def test_file_manifest_stale_after_rebuild_without_manifest(tmp_path):
+    """旧清单残留 + 新产物无清单：size 对不上必须报出来（部署侧会 rm 残留，
+    这里是verify 本身的防线）。"""
+    db = _make_db_file(tmp_path)
+    write_file_manifest("hollow_knight", db, kind="sqlite", repo_root=tmp_path)
+    db.write_bytes(b"completely-new-db" * 1024)
+
+    problems = verify_manifest(db)
+    assert len(problems) == 1
+    assert "大小不符" in problems[0]
+
+
+def test_cli_on_file_target(tmp_path, capsys):
+    db = _make_db_file(tmp_path)
+    write_file_manifest("hollow_knight", db, kind="sqlite",
+                        stats={"tables": 5, "rows": 1234}, repo_root=tmp_path)
+    assert main(["verify", str(db)]) == 0
+    assert main(["show", str(db)]) == 0
+    out = capsys.readouterr().out
+    assert "sqlite" in out
+    assert "hk_data.db" in out
