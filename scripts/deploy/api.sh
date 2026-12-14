@@ -30,6 +30,9 @@ PYTHON="${SCRIPT_DIR}/.venv/bin/python"
 # 之后每次检索都报模型加载失败（2026-11-12 踩过）。固定到仓库内持久目录。
 # PYTHONUNBUFFERED：默认 stdout 块缓冲，日志会揣在内存里不落盘。
 export FASTEMBED_CACHE_PATH="${FASTEMBED_CACHE_PATH:-${SCRIPT_DIR}/.cache/fastembed}"
+# fastembed 0.5.1（与 Mac 建库口径一致，CLS pooling）每次加载都会去 huggingface
+# 问一次快照，服务器直连超时要卡 139s 才回落本地缓存。模型已在缓存里，离线即 2.6s。
+export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export PYTHONUNBUFFERED=1
 
 echo "============================================"

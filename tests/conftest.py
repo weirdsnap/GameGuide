@@ -1,10 +1,19 @@
 # tests/conftest.py
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_ROOT / "src"))
+
+# fastembed 0.5.1（与 Mac 建库口径一致）每次加载都会去 huggingface 问快照；
+# 服务器直连超时要干等 139s 才回落本地缓存，整轮 pytest 从 26s 变 156s。
+# 模型已在 .cache/fastembed，跑测试默认离线。
+if (_ROOT / ".cache" / "fastembed").is_dir():
+    os.environ.setdefault("FASTEMBED_CACHE_PATH", str(_ROOT / ".cache" / "fastembed"))
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 # test_light.py 是「脚本式」评估（有自己的 argparse main，但函数名以 test_ 开头），
 # 被 pytest 收集会把 routing/retrieval/e2e 全部真跑一遗（含真实 LLM 调用与向量库加载，

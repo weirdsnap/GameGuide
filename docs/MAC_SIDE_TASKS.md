@@ -164,6 +164,31 @@
 背景：丝之歌现在 `spoiler_axis=act` 但零锚点、chunk 无 act 元数据、`abilities` 表
 2 行且全空，实际是「零防线」，证据见设计文档 §1.1。
 
+## P-20261214 空壳块挤占 top-k + fastembed 口径统一（服务器侧已做，Mac 侧待办）
+
+服务器侧部署 61d3e1d 时把 venv 的 fastembed 从 0.8.0 降到 **0.5.1**（与 Mac
+建库口径一致，CLS pooling），并给 `api.sh` / `tests/conftest.py` 补了
+`HF_HUB_OFFLINE=1`（0.5.1 每次加载要去 huggingface 问快照，服务器直连超时干等 139s）。
+详见 [`docs/ISSUES_2026-12-14.md`](ISSUES_2026-12-14.md)。
+
+**状态更新（2026-12-14 晚，Mac 已推 97fdcdc）**：`requirements*.txt` 锁 `fastembed==0.5.1`
+已由 Mac 落库（88cd6dc），服务器侧重复改的那份已丢弃、按 Mac 版对齐；`build_manifest`
+新增 `builder.fastembed` 进清单，版本漂移可直接诊断；tools.py 结构化数值通道三处修复
+（2c71d8f）+ C1 产品裁判与 runner 骨架（97fdcdc）已在服务器跑过基线。
+
+Mac 侧待办：
+
+1. **I-34【P1】** 空壳块污染检索：HK「深巢入口在哪」MISS，top-60 里 43 条正文只有 `---`
+   的块全并列 0.616，真页 `Deepnest` 排第 16。建库时丢弃空壳块（或清洗源），
+   重建 HK / terraria / silksong 三库。
+2. **`scripts/eval/retrieval_smoke.py` 补 `os.environ.setdefault("HF_HUB_OFFLINE", "1")`**
+   （模型缓存存在时）。服务器上没这一行每次跑要多等 139s；`api.sh` 与 `tests/conftest.py`
+   已各自补过。
+3. **I-35【P2】** 跨游戏通用词（长剑/盾牌/法杖）被实体独占判成专有，待拍板黑名单 or 抬门槛。
+4. 当前服务器实跑基线（97fdcdc）：pytest **585 passed / 24 skipped / 1 xfailed**、
+   routing **13/13**、`retrieval_smoke.py` **16/18**
+   （MISS = I-29 丝之歌 Silk Soar + I-34 深巢入口在哪）。
+
 ## 服务器侧当日已完成（勿重复实现）
 
 - `tools.py`：撤掉「两路都空 → 退回整库」的兜底，改严格模式（理由已写进 AGENTS.md）。
