@@ -1,0 +1,106 @@
+# 阶段 4 · FastAPI 迁移
+
+状态：待执行（前置阶段 0 与阶段 1）
+预计：2–3 天
+行为变化：无（协议不变，唯一目标是换壳）
+
+---
+
+## 0. 为什么放在最后
+
+阶段 0 把 handler 变薄、阶段 1 把请求响应模型化之后，迁移只剩三层替换：
+路由注册、依赖注入、测试客户端。先做那两步再迁，工作量减半，且能用「协议不变」
+当验收标准。**本阶段不加新功能、不修旧 bug**（发现的问题单独立项）。
+
+## 1. 依赖与入口
+
+- `requirements.txt` 增：`fastapi>=0.115,<1.0`、`uvicorn>=0.30,<1.0`；
+  测试侧 `asgi-lifespan>=2.1`（见 §3，ASGITransport 不跑 lifespan）。
+- 入口保持 `python api_server.py`（`api_server.py` 薄入口不变），
+  `main()` 里改成 `uvicorn.run(app, host=..., port=...)`；systemd 的 `ExecStart` 不用动。
+- `create_app() -> FastAPI`，`sys.path` 处理沿用现状（`src/` 已在路径里）。
+
+## 2. 逐条对齐检查表（迁移时逐项打勾）
+
+路由（19 条，路径与方法一字不改）：
+
+```
+POST /api/login            POST /api/ask              POST /api/ask/stream
+GET  /api/status           GET  /api/quota            GET  /api/stats
+POST /api/feedback         GET  /api/feedback/stats
+GET  /dashboard            GET  /api/dashboard/summary   GET /api/dashboard/turns
+GET  /api/dashboard/feedback  GET /api/dashboard/blog    GET /api/dashboard/system
+POST /api/hit
+GET  /api/sessions         GET  /api/sessions/{session_id}
+POST /api/sessions/{session_id}/reset      DELETE /api/sessions/{session_id}
+```
+
+- [ ] **SSE 协议不变**：先写 `: open\n\n`；无事件时每 `keepalive_s`（8s）写
+      `: keepalive\n\n`；事件类型与字段照搬 —— `token{content}`、
+      `progress{phase,tool,round,elapsed}`、`meta{...}`、`error{content, quota?}`、
+      `done{elapsed,quota,turn_id,session_id,client_id}`。
+- [ ] **断连**：aiohttp 靠写入抛 `ConnectionResetError`；FastAPI 里改成
+      每轮循环检查 `await request.is_disconnected()` → 取消上游 task，并保持
+      「断连后不 refund、标 partial 落库」的现有语义。
+- [ ] **总超时**：`stream_timeout`（240s）包住整个生成器；`keepalive_s` 的
+      `asyncio.wait_for` 取事件写法照搬。
+- [ ] **429 语义**：限速 `rate_limited`、额度用尽 `quota_exhausted` 都是 429 + JSON
+      （流式也不开 SSE）；错误体三键（阶段 1 契约）。
+- [ ] **校验错误**：覆盖 `RequestValidationError` → 400 + `{"error","code":"bad_request","request_id"}`，
+      默认 422 形状不能漏到前端。
+- [ ] **CORS**：以现有 `cors_middleware` 为准改成 FastAPI 中间件
+      （`CORS_ORIGIN` 环境变量、`*` 默认）；不要再叠 Starlette 的 `CORSMiddleware`
+      （两层会重复响应头）。
+- [ ] **看板闸门**：`dashboard_denied` 照搬（`request.client.host` 在回环 + 三组代理头
+      皆无 + 总开关）；经 Caddy 的请求仍须 404 而不是 403（不暴露存在）。
+- [ ] **客户端 IP**：`trusted_proxies` 逻辑照搬（`request.client.host` 替代 `request.remote`）。
+- [ ] **后台任务**：`cleanup_loop` / `metrics_loop` 用 `lifespan`（asynccontextmanager）
+      启动与取消，等价于现在 `on_startup/on_cleanup`。
+- [ ] **`/api/hit`**：仍读 `text/plain` 原始 body、恒 204、限速器照旧。
+- [ ] **500**：全局异常处理器，日志给堆栈、响应不给。
+- [ ] **`/docs` 与 `/openapi.json`**：默认只许回环访问（复用看板闸门），
+      经代理的请求 404 —— 接口清单不要变成公开面；本地演示可用。
+- [ ] **依赖注入的边界**：只把纯函数做成 `Depends`（client_ip、request_id、body 校验）；
+      额度消耗与退款**保持显式写在 handler 里**（退款与 route 语义耦合，塞进依赖反而难读）。
+
+## 3. 测试改造
+
+- 7 个用到 `create_app` 的文件 + `tests/api_helpers.py`：`TestServer` →
+  `httpx.AsyncClient(transport=ASGITransport(app=...), base_url="http://test")`。
+- ASGITransport 不跑 lifespan：用 `asgi_lifespan.LifespanManager`（或测试里手动调
+  `app.router.startup()`），保证 cleanup/metrics 两个任务照常起停。
+- `conftest.py` 的隔离 fixture 目标仍是 `gg_api.state`（阶段 0 定的约定，沿用）。
+- 585 条一条不许删；改完数字与迁移前一致（加新增用例）。
+
+## 4. 发布与回滚
+
+- 分支 `feat/api-fastapi`；全绿后一次合并，不双框架并存。
+- 部署前在本机 loopback 冒烟（新增 `scripts/deploy/smoke_api.sh`，一次跑完）：
+  `/api/status`、`/api/quota`、`/healthz`、`/readyz`、`/api/sessions?client_id=test`、
+  `/dashboard` 本机 200、带 `X-Forwarded-For` 的 `/dashboard` 与 `/docs` 均 404、
+  一次非流式 ask、一次流式 ask（看 `: open` 与 `done`）。
+- 回滚：`git revert` 合并提交 + `systemctl restart gameguide-api`，30 秒内回到旧版本。
+- 上线后盯 24 小时：`GET /api/dashboard/summary`（错误比例、p90 耗时）与
+  `data/turns/*.jsonl` 里有无异常字段缺失。
+
+## 5. 验收
+
+```bash
+cd /data/learning/agent
+.venv/bin/python -m pytest tests/ -q          # 全绿，数字只增不减
+bash scripts/deploy/smoke_api.sh 127.0.0.1:8765
+```
+
+外加：`/docs` 能打开（本机）、19 条路由与文档 §2 完全一致、CI 转绿。
+
+## 6. 做完之后的收尾
+
+- 更新 `README.md` 的架构段（单进程 aiohttp → FastAPI + 依赖注入的分层描述）。
+- 更新 `docs/AI_APPLICATION_ENGINEERING_PLAN.md` Phase 5 勾选与本计划总纲 §8。
+- 博客素材：ch14 生产化外壳可以写这一路的取舍（为什么不先换框架、为什么单进程、
+  为什么 SSE 不能省账），比「我换了个框架」有内容。
+
+## 7. 明确不做
+
+多 worker（内存限制）、gunicorn、uvicorn `--reload`（生产）、
+把 SQLite 换成网络数据库、给 `/docs` 开公网、改检索链路。

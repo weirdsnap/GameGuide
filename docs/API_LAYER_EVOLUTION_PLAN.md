@@ -1,0 +1,116 @@
+# API 层演进计划（分层 → 契约 → 工程化 → 换壳）
+
+状态：方案稿 v1（2026-12-19），待执行
+执行侧：服务器侧（`api_server.py`、`docs/`、`tests/` 归服务器侧；`src/rag_agent/` 的改动另列为 Mac 侧待办，见 §6）
+关联：`docs/AI_APPLICATION_ENGINEERING_PLAN.md`（Phase 5 生产化外壳）、`docs/SESSION_STORE_IMPL.md`、
+`docs/DASHBOARD_PLAN.md`、`docs/BLOG_ANALYTICS_PLAN.md`、`docs/EVAL_REDESIGN_PLAN.md`
+
+分册：
+
+| 阶段 | 文档 |
+|---|---|
+| 0 分层拆分 | `docs/API_PHASE0_LAYER_SPLIT.md` |
+| 1 契约与可观测 | `docs/API_PHASE1_CONTRACT_OBS.md` |
+| 2 CI 与进程管理 | `docs/API_PHASE2_CI_PROCESS.md` |
+| 3 可靠性细节 | `docs/API_PHASE3_RELIABILITY.md` |
+| 4 FastAPI 迁移 | `docs/API_PHASE4_FASTAPI_MIGRATION.md` |
+
+---
+
+## 1. 目标与不做
+
+目标：把一个 1381 行的单体文件（19 个手写 handler）演进成**有分层、有契约、有可观测、有
+CI 与进程守护**的服务；FastAPI 只在最后换壳，不作为起点。
+
+现在就定死、避免半途摇摆的「不做」：
+
+- **不做多进程 / 多 worker / gunicorn**：每个 worker 各自加载一遍 FAISS 与 embedding 模型，
+  3.6G 内存装不下第二份；瓶颈是内存不是 CPU。
+- 不引入 Postgres、K8s、Prometheus/Grafana、OpenTelemetry。
+- 不双框架并存（FastAPI 迁移一次做完，回滚靠分支与重启脚本）。
+- 不改 SSE 协议、不改前端协议、不改检索链路与向量库。
+- 不为「让测试变快」删任何用例。
+
+## 2. 现状快照（2026-12-19，HEAD e82aac8）
+
+- `api_server.py` 1381 行，19 个路由，七个分区：配置 / 本地存储路径 / 全局额度 /
+  限速 / 中间件 / 观测（turn 记录、反馈、剧透） / 19 个 handler / 看板与统计。
+- 模块级可变全局（import 时创建）：`config`、`quota`、`rate_limiter`、
+  `blog_hit_limiter`、`ask`、`ask_stream`，以及落盘目录 `TURNS_DIR` / `FEEDBACK_DIR` /
+  `SESSION_DB` / `METRICS_DIR`。
+- 两套配置源：`api_config.json` 10 个键 + 17 个环境变量（16 个 `GAMEGUIDE_*` + `CORS_ORIGIN`），
+  合并逻辑在 `load_config()`（`api_server.py:143`），没有类型校验。
+- 测试与模块名强耦合：16 个测试文件 import `api_server`，其中 **30 处
+  `monkeypatch.setattr(api_server, ...)` + conftest 4 处**。
+- 没有 CI（无 `.github/workflows`）、没有 linter 配置、没有 systemd unit；
+  启停靠 `scripts/deploy/api.sh`（SIGTERM 后等 30 秒再 `-9`）。
+- 仓库是 public（GitHub Actions 免费）。
+- 观测：`print` 打请求行 + 零散 `logger.warning`；无 request_id，跨行串不起来。
+
+## 3. 问题清单（证据 → 后果）
+
+| 问题 | 证据 | 后果 |
+|---|---|---|
+| 单文件混合配置/存储/限流/处理器 | `api_server.py:1-1381` | 改一处要读全文；handler 前置逻辑重复 |
+| ask / ask_stream 前置 55 行重复 | `handle_ask:757-767` vs `handle_ask_stream:839-...` | 加一条横切规则要改两处，漏一处就是线上差异 |
+| 请求体手写校验 | 每个 handler `await request.json()` + `body.get` | 缺字段/类型错的响应形状不统一 |
+| 无 request_id | 访问日志只有 ip 与 question | 一次请求的日志无法串联 |
+| 没有就绪探针 | 只有 `/api/status:1032` | 无法判断「向量库加载完了吗、能接请求了吗」 |
+| 无 CI | 无 workflows | 每次改完靠人肉在服务器跑 585 条 pytest |
+| 无进程守护 | `api.sh` 手动起；crontab 无 API 条目 | 服务器重启后 API 不回来（遗留） |
+| 无限流并发上限 | 无 Semaphore | 突发请求同时打 DeepSeek |
+| 无接口文档 | 19 个路由只能读代码 | 自测、演示都要手写 curl |
+
+## 4. 阶段与顺序
+
+```
+阶段 0 分层拆分 ──→ 阶段 1 契约与可观测 ──→ 阶段 4 FastAPI 迁移
+阶段 2 CI 与进程管理（可与 0/1 并行，越早越好）
+阶段 3 可靠性细节（阶段 0 之后任意时刻）
+```
+
+| 阶段 | 一句话 | 预计 | 行为变化 |
+|---|---|---|---|
+| 0 | 1381 行拆包，行为零变化 | 1 天 | 无 |
+| 1 | 模型、错误体、request_id、探针 | 1–2 天 | 只增字段 |
+| 2 | GitHub Actions + ruff + systemd | 半天 | 无（部署方式变） |
+| 3 | 并发上限、超时归因、额度幂等 | 1 天 | 有（并发与排队） |
+| 4 | FastAPI 换壳 | 2–3 天 | 无（协议不变） |
+
+## 5. 每阶段都守的规矩
+
+- 一次只做一个阶段；每阶段独立分支、独立提交、可单独回滚。
+- **重构与行为变更分提交**：阶段 0 只搬不改；阶段 1 只增字段。
+- 0–3 阶段路由表、SSE 事件协议、响应字段不变；需要加字段只增不改。
+- 每阶段收口必须服务器侧实跑全量 pytest，数字对不上就停手查。
+- 完成一个阶段：把该分册的状态行改成「已完成 YYYY-MM-DD」、把偏差与实测数字补进文档，
+  再 commit + push（`git -c user.name=herta -c user.email=dlb96@qq.com commit`）。
+- 前端（博客仓库的 `htmls/hollow_knight.html`，另仓库）在 0–3 阶段不需要任何改动。
+
+## 6. 需要 Mac 侧配合的（不阻塞本计划）
+
+这些在 `src/rag_agent/`，服务器侧不越界做，只写进 `docs/MAC_SIDE_TASKS.md`：
+
+- 单次 LLM 调用超时与重试（`ChatOpenAI(request_timeout=..., max_retries=...)`）。
+- `meta` 增加耗时分解 `retrieval_ms` / `llm_first_token_ms` / `llm_total_ms`。
+- 工具调用失败回退（`AI_APPLICATION_ENGINEERING_PLAN.md` Phase 4 已有条目）。
+
+阶段 0–4 本身都不需要 Mac 侧先动。
+
+## 7. 验收基线（服务器侧，每次收口跑）
+
+```bash
+cd /data/learning/agent
+.venv/bin/python -m pytest tests/ -q
+```
+
+- 2026-12-15 实测（97fdcdc）：`585 passed / 24 skipped / 1 xfailed`。
+- 各阶段新增用例后数字只增不减，新增数量写进对应分册。
+- `src/` 无改动时不跑 `agent_behavior` 与 `retrieval_smoke`。
+- 涉及 SSE / 路由的改动后，本机 loopback 做 curl 冒烟（127.0.0.1:8765 可直接 curl）。
+
+## 8. 执行记录
+
+| 日期 | 阶段 | 提交 | 结果 |
+|---|---|---|---|
+| — | — | — | 待执行 |

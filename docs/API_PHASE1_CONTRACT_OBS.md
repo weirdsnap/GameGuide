@@ -1,0 +1,143 @@
+# 阶段 1 · 契约与可观测
+
+状态：待执行
+前置：阶段 0（`src/gg_api/` 包已存在）
+预计：1–2 天
+行为变化：只增字段、不改旧字段；错误体形状统一；新增路由与日志
+
+---
+
+## 0. 目标
+
+四件事，各自独立可提交：
+
+1. 请求/响应有模型（`schemas.py`，pydantic v2，已在依赖里）。
+2. 错误体统一，加全局异常处理器。
+3. `request_id` 贯通日志与 turn 记录。
+4. `/healthz` 与 `/readyz` 两个探针。
+
+## 1. 请求与响应模型
+
+新增 `src/gg_api/schemas.py`。校验失败**仍返回 400 + `{"error": ...}`**（不改 422）：
+前端把 `error` 文案当一条回答渲染，改状态码会破兼容。
+
+| 端点 | 请求模型 | 响应模型 |
+|---|---|---|
+| `POST /api/ask` | `AskRequest`: `question: str`（非空，strip 后）、`history: list[dict] \| None`、`client_id: str \| None`、`session_id: str \| None` | `AskResponse`: `answer, elapsed, quota, turn_id, session_id, client_id` |
+| `POST /api/ask/stream` | 同 `AskRequest` | SSE（模型化 `DoneEvent` / `ErrorEvent` / `TokenEvent` / `MetaEvent` / `ProgressEvent` 的 `type` 与字段） |
+| `POST /api/feedback` | `FeedbackRequest`: `turn_id`（`TURN_ID_RE`）、`rating ∈ {1,-1}`、可选 `question, game, route, comment` | `{"ok", "turn_id", "rating"}` |
+| `GET /api/sessions` | query：`client_id`（必填）、`limit`（1–50，默认 10） | `{"sessions": [...], "degraded"?: true}` |
+| `GET /api/sessions/{id}` | query：`limit`（1–200，默认 50） | `{"session_id", "game", "progress", "n_turns", "last_active", "turns"}` |
+| `DELETE /api/sessions/{id}` | query：`client_id`（必填） | `{"deleted": bool}` |
+| `POST /api/hit` | **保持 text/plain 解析**（博客侧为避开 CORS 预检特意如此）；解析出的 dict 再用模型校验 | 恒 204 |
+| `GET /api/quota` | — | `QuotaStatus`: `{date, count, remaining, limit, ...}`（照 `DailyQuota.status()` 现有键） |
+| `GET /api/status` | — | `{status, version, uptime, quota}` |
+
+要求：
+
+- 每个 `routes/*.py` 的 handler 里删掉 `try: body = await request.json() except JSONDecodeError`
+  与 `body.get(...)` 这类手写解析，改成 `AskRequest.model_validate(payload)`；
+  捕获 `ValidationError` → `400 {"error": <第一条错误的人话版本>, "code": "bad_request"}`。
+- 响应用 `model_dump()`，字段名与现在逐字一致（前端不动）。
+- 模型集中放 `schemas.py`，阶段 4 直接拿来当 FastAPI 的 body 参数。
+
+## 2. 统一错误体与异常处理器
+
+新增 `src/gg_api/errors.py`（或并入 `middleware.py`）：
+
+```
+{"error": "人类可读文案", "code": "<机器码>", "request_id": "<12 位 hex>"}
+```
+
+错误码沿用现有状态码不动：
+
+| 现状 | 状态码 | code |
+|---|---|---|
+| 无效 JSON / 问题不能为空 / turn_id 无效 / rating 非法 / 缺 client_id | 400 | `bad_request` |
+| session not found（含已隐藏/过期） | 404 | `not_found` |
+| 限速触发 | 429 | `rate_limited` |
+| 每日额度用尽 | 429 | `quota_exhausted` |
+| session store 不可用 | 503 | `store_unavailable` |
+| 排队超时（阶段 3） | 503 | `busy` |
+| 请求超时 | 504 | `timeout` |
+| 未捕获异常 | 500 | `internal` |
+
+- 加一个全局中间件（包住 `cors_middleware`）：`except web.HTTPException: raise`；
+  其它异常 → `logger.exception` + 500 统一体；**不得把堆栈或路径回给前端**。
+- 保持 CORS 头在两个中间件下都存在（外层顺序要实测）。
+- `_store_unavailable()` / `_session_not_found()` 改成调统一的 `error_response(request, ...)`。
+
+## 3. `request_id` 与结构化日志
+
+- 中间件：`request_id = request.headers.get("X-Request-Id") or uuid4().hex[:12]`，
+  存 `request["request_id"]`，响应头回 `X-Request-Id`。
+- `turn_record` 增字段 `request_id`（**只增**；`scripts/analysis/report.py` 读不到就当无）。
+- 访问日志改成一行 JSON（logger 名 `gameguide.access`）：
+
+```json
+{"ts":"2026-12-20T12:00:00+08:00","lvl":"info","req":"a1b2c3d4e5f6","turn":"9f8e7d6c5b4a",
+ "ip":"203.0.113.0","q_len":12,"route":"agent","game":"baldurs_gate3","status":200,
+ "ms":17420,"queue_ms":0,"quota_left":37}
+```
+
+- 字段固定：`ts/req/turn/ip(前两段，与 turn_record 同口径)/q_len/route/game/status/ms/quota_left`。
+- 流式的 `ms` 记到 `done` 事件写出为止；断连记 `status="client_gone"`。
+- 现有 `print` 请求行（`[HH:MM:SS] ip | question | 12.3s`）换成这条 logger 输出；
+  `print` 里的 emoji 汇总行可以保留（给人看），但错误路径一律走 logger。
+- 不做：不引 structlog/loguru（标准库 `logging` + `json.dumps` 够）；不加日志采样。
+
+## 4. `/healthz` 与 `/readyz`
+
+`routes/health.py`：
+
+- `GET /healthz`：进程活着就 200。
+
+```json
+{"ok": true, "version": "<git describe>", "uptime_s": 12345}
+```
+
+- `GET /readyz`：检查表见下，全过 200，任一不过 503，body 都是
+  `{"ok": bool, "checks": {"store": true, "quota": true, "disk": true, "vectors": true}, "warm": bool}`
+
+| 检查 | 判据 | 失败 |
+|---|---|---|
+| `store` | `store` 能读（沿用 `init_session_store` 与一次只读查询） | 503 |
+| `quota` | 配额文件父目录可写（`os.access(..., os.W_OK)`） | 503 |
+| `disk` | `data/` 所在文件系统剩余 > 200MB（`shutil.disk_usage`，与 `sysstat` 同源） | 503 |
+| `vectors` | 至少一个 `games/*/vectorstore/` 目录存在；`warm` 表示 `state` 里首次检索已发生过（没有就返回 false，不影响 200） | 200 但 `warm=false` |
+
+- 两个端点与 `/api/status` 一样公网可达；只回布尔与版本，**不含路径、磁盘具体字节数、
+  用户名**（回给外部的最小信息）。
+- 探针本身必须永远不抛异常：任何检查内部 try/except → 记 false。
+
+## 5. 测试与验收
+
+新增 `tests/test_api_contract.py`（约 12 条）：
+
+- 字段缺失的 ask 请求 → 400，`code == "bad_request"`，body 有 `request_id`；
+- `/api/feedback` rating 非法 → 400 `bad_request`；turn_id 非法 → 400；
+- 错误体三键齐全（error / code / request_id）；
+- `request_id` 回显在响应头，且写进了 `data/turns/*.jsonl` 的该行；
+- 带 `X-Request-Id` 请求时原样回显；
+- 未捕获异常路径 → 500 且 body 里没有 traceback 字样；
+- `/healthz` → 200；`/readyz` 正常 200；`monkeypatch` 掉 store → 503 且 `checks.store == false`；
+- SSE 仍能正常消费（复用 `test_api_handlers.py` 的假 `ask_stream`）。
+
+收口命令：
+
+```bash
+cd /data/learning/agent
+.venv/bin/python -m pytest tests/ -q       # 585 + 新增，不得少
+curl -s 127.0.0.1:8765/healthz; curl -s 127.0.0.1:8765/readyz
+```
+
+文档：
+
+- 更新本文件状态行与新增用例数；
+- 在 `docs/API_LAYER_EVOLUTION_PLAN.md` §8 执行记录里填一行。
+
+## 6. 不做
+
+不改 SSE 协议（事件类型与字段不动）；不改前端；不给配额/限速加 Redis；
+不把 `api_config.json` 换成 env-only（阶段 0 的 `load_config` 保持原样，只补类型校验）；
+不接 OpenTelemetry / Prometheus。
