@@ -81,7 +81,7 @@ ignore = ["E501"]
 
 ## 3. systemd 守护
 
-> 若已做阶段 5 容器化（`docs/API_PHASE5_CONTAINER.md`），本节跳过：容器
+> 若已做阶段 5 容器化（`phase5_container.md`），本节跳过：容器
 > `restart: unless-stopped` + `network_mode: host` 已经接管自愈与开机自启，
 > 不要再装 unit，避免两套守护抢 8765。
 

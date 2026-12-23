@@ -138,7 +138,7 @@ curl -s 127.0.0.1:8765/healthz; curl -s 127.0.0.1:8765/readyz
 文档：
 
 - 更新本文件状态行与新增用例数；
-- 在 `docs/API_LAYER_EVOLUTION_PLAN.md` §9 执行记录里填一行。
+- 在 `README.md` §9 执行记录里填一行。
 
 ## 6. 不做
 

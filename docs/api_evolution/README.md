@@ -9,12 +9,12 @@
 
 | 阶段 | 文档 |
 |---|---|
-| 0 分层拆分 | `docs/API_PHASE0_LAYER_SPLIT.md` |
-| 1 契约与可观测 | `docs/API_PHASE1_CONTRACT_OBS.md` |
-| 2 CI 与进程管理 | `docs/API_PHASE2_CI_PROCESS.md` |
-| 3 可靠性细节 | `docs/API_PHASE3_RELIABILITY.md` |
-| 4 FastAPI 迁移 | `docs/API_PHASE4_FASTAPI_MIGRATION.md` |
-| 5 容器化部署 | `docs/API_PHASE5_CONTAINER.md` |
+| 0 分层拆分 | `phase0_layer_split.md` |
+| 1 契约与可观测 | `phase1_contract_obs.md` |
+| 2 CI 与进程管理 | `phase2_ci_process.md` |
+| 3 可靠性细节 | `phase3_reliability.md` |
+| 4 FastAPI 迁移 | `phase4_fastapi_migration.md` |
+| 5 容器化部署 | `phase5_container.md` |
 
 ---
 
