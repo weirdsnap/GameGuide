@@ -49,7 +49,8 @@ host 网络下容器与宿主共用网络栈，`127.0.0.1:8765` 与现在完全�
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim
+# 大版本必须与生产解释器一致（当前 3.13，见阶段 2 §1；执行前 .venv/bin/python -V 确认）
+FROM python:3.13-slim
 
 # 容器里没有 .git，version 由构建参数注入（见 §5-2）
 ARG GAMEGUIDE_VERSION=unknown
@@ -67,14 +68,18 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 应用代码（api_config.json / .env / data / games 不入镜像，运行期挂载）
-COPY api_server.py ./
-COPY src/ ./src/
-COPY scripts/ ./scripts/
-COPY web/ ./web/
+# 应用代码（api_config.json / .env / data / games 不入镜像，运行期挂载）。
+# --chown 顺带完成属主对齐：不要事后 chown -R，那会把前面每层的文件整体复制一遍，
+# 镜像白白变胖
+COPY --chown=1002:1003 api_server.py ./
+COPY --chown=1002:1003 src/ ./src/
+COPY --chown=1002:1003 scripts/ ./scripts/
+COPY --chown=1002:1003 web/ ./web/
 
-# uid:gid 对齐宿主机 snap（1002:1003），bind mount 的 SQLite/JSONL 才能写
-RUN useradd -u 1002 -g 1003 -M app && chown -R 1002:1003 /app
+# uid:gid 对齐宿主机 snap（1002:1003），bind mount 的 SQLite/JSONL 才能写。
+# slim 里没有 gid 1003，必须先 groupadd 再 useradd——缺了这步构建直接报
+# "group '1003' does not exist"（评审 2026-12-23 发现的构建错误，勿回退）
+RUN groupadd -g 1003 app && useradd -u 1002 -g 1003 -M -s /usr/sbin/nologin app
 USER 1002:1003
 
 EXPOSE 8765
@@ -178,6 +183,9 @@ services:
 避免两个进程抢 8765）：
 
 ```bash
+# 预检：bind mount 单文件若不存在，Docker 会自动创建同名目录挂进去，
+# load_config() 写入时报 IsADirectoryError，排障很迷惑——先确认文件在
+test -f /data/learning/agent/api_config.json
 kill $(cat /data/learning/agent/api_server.pid)
 docker compose -f /data/learning/agent/compose.yaml build
 docker compose -f /data/learning/agent/compose.yaml up -d

@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
       - run: pip install -r requirements.txt
       - run: pip install ruff
@@ -46,6 +46,10 @@ jobs:
 
 要点：
 
+- **Python 版本必须与生产解释器一致**：本仓库 `.venv` 是 3.13（`pyvenv.cfg` 实证），
+  CI 写 3.12 会开出「CI 绿、线上挂」的语法/行为差异窗口。执行前先在服务器跑
+  `.venv/bin/python -V` 确认实际版本，CI、Dockerfile（阶段 5）、ruff 的
+  `target-version` 三处必须始终是同一个值。
 - **不需要 API key**：`ChatOpenAI` 在 `graph.py:325` 才实例化，`src/rag_agent/config.py`
   只用 `os.getenv` 不死取环境变量；`--run-e2e` 默认关，e2e 用例 skip。
 - **不需要向量库与 DB**：`games/*/vectorstore`、`*.db` 都在 `.gitignore`，
@@ -62,7 +66,7 @@ jobs:
 新建 `ruff.toml`：
 
 ```toml
-target-version = "py312"
+target-version = "py313"
 line-length = 100
 
 [lint]

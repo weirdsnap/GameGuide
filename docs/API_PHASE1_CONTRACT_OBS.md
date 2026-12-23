@@ -106,6 +106,10 @@
 | `disk` | `data/` 所在文件系统剩余 > 200MB（`shutil.disk_usage`，与 `sysstat` 同源） | 503 |
 | `vectors` | 至少一个 `games/*/vectorstore/` 目录存在；`warm` 表示 `state` 里首次检索已发生过（没有就返回 false，不影响 200） | 200 但 `warm=false` |
 
+- 为什么拆两个探针而不是一个：`/healthz` 是给容器/守护进程做自愈依据的（进程活着
+  就 200），`/readyz` 是给人和网关看依赖就绪的。两者必须分开——磁盘满、向量库缺失
+  这类故障重启容器治不了，健康检查若探的是 readyz，容器会被反复重启陷入恢复循环
+  （阶段 5 §2 的 HEALTHCHECK 因此只用 `/healthz`）。
 - 两个端点与 `/api/status` 一样公网可达；只回布尔与版本，**不含路径、磁盘具体字节数、
   用户名**（回给外部的最小信息）。
 - 探针本身必须永远不抛异常：任何检查内部 try/except → 记 false。
@@ -134,7 +138,7 @@ curl -s 127.0.0.1:8765/healthz; curl -s 127.0.0.1:8765/readyz
 文档：
 
 - 更新本文件状态行与新增用例数；
-- 在 `docs/API_LAYER_EVOLUTION_PLAN.md` §8 执行记录里填一行。
+- 在 `docs/API_LAYER_EVOLUTION_PLAN.md` §9 执行记录里填一行。
 
 ## 6. 不做
 

@@ -14,6 +14,10 @@
 
 ## 1. 依赖与入口
 
+为什么是 FastAPI 而不是别的壳：ASGI 原生，SSE/流式是一等支持（aiohttp 的写法能
+平移）；pydantic 是其一等公民，阶段 1 的 `schemas.py` 直接当 body 参数用，契约零改写；
+`/docs` 自动生成接口文档，补上现状「19 个路由只能读代码」的缺口。
+
 - `requirements.txt` 增：`fastapi>=0.115,<1.0`、`uvicorn>=0.30,<1.0`；
   测试侧 `asgi-lifespan>=2.1`（见 §3，ASGITransport 不跑 lifespan）。
 - 入口保持 `python api_server.py`（`api_server.py` 薄入口不变），
@@ -78,7 +82,11 @@ POST /api/sessions/{session_id}/reset      DELETE /api/sessions/{session_id}
 - 部署前在本机 loopback 冒烟（新增 `scripts/deploy/smoke_api.sh`，一次跑完）：
   `/api/status`、`/api/quota`、`/healthz`、`/readyz`、`/api/sessions?client_id=test`、
   `/dashboard` 本机 200、带 `X-Forwarded-For` 的 `/dashboard` 与 `/docs` 均 404、
-  一次非流式 ask、一次流式 ask（看 `: open` 与 `done`）。
+  一次非流式 ask、一次流式 ask（看 `: open` 与 `done`）；
+  外加一次**流式中途断连**（curl 收到若干 token 后 Ctrl-C），确认上游 task 被取消、
+  turn 记录按「断连后不 refund、标 partial」的现有语义落库——
+  `request.is_disconnected()` 在 Starlette 下对静默断连的探测不如 aiohttp 写抛异常
+  直接，必须实测过才算数。
 - 回滚：`git revert` 合并提交 + `systemctl restart gameguide-api`，30 秒内回到旧版本。
 - 上线后盯 24 小时：`GET /api/dashboard/summary`（错误比例、p90 耗时）与
   `data/turns/*.jsonl` 里有无异常字段缺失。
@@ -96,7 +104,9 @@ bash scripts/deploy/smoke_api.sh 127.0.0.1:8765
 ## 6. 做完之后的收尾
 
 - 更新 `README.md` 的架构段（单进程 aiohttp → FastAPI + 依赖注入的分层描述）。
-- 更新 `docs/AI_APPLICATION_ENGINEERING_PLAN.md` Phase 5 勾选与本计划总纲 §8。
+- 迁移稳定后评估从 `requirements.txt` 移除 `aiohttp`（先全仓 grep 确认无残留引用，
+  包括 `tests/` 与 `scripts/`）——镜像里不该背着一个不再用的框架。
+- 更新 `docs/AI_APPLICATION_ENGINEERING_PLAN.md` Phase 5 勾选与本计划总纲 §9。
 - 博客素材：ch14 生产化外壳可以写这一路的取舍（为什么不先换框架、为什么单进程、
   为什么 SSE 不能省账），比「我换了个框架」有内容。
 
