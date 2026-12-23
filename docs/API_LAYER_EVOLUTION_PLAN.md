@@ -1,4 +1,4 @@
-# API 层演进计划（分层 → 契约 → 工程化 → 换壳）
+# API 层演进计划（分层 → 契约 → 工程化 → 换壳 → 容器化）
 
 状态：方案稿 v1（2026-12-19），待执行
 执行侧：服务器侧（`api_server.py`、`docs/`、`tests/` 归服务器侧；`src/rag_agent/` 的改动另列为 Mac 侧待办，见 §6）
@@ -14,6 +14,7 @@
 | 2 CI 与进程管理 | `docs/API_PHASE2_CI_PROCESS.md` |
 | 3 可靠性细节 | `docs/API_PHASE3_RELIABILITY.md` |
 | 4 FastAPI 迁移 | `docs/API_PHASE4_FASTAPI_MIGRATION.md` |
+| 5 容器化部署 | `docs/API_PHASE5_CONTAINER.md` |
 
 ---
 
@@ -27,6 +28,8 @@ CI 与进程守护**的服务；FastAPI 只在最后换壳，不作为起点。
 - **不做多进程 / 多 worker / gunicorn**：每个 worker 各自加载一遍 FAISS 与 embedding 模型，
   3.6G 内存装不下第二份；瓶颈是内存不是 CPU。
 - 不引入 Postgres、K8s、Prometheus/Grafana、OpenTelemetry。
+- **部署形态走单容器 Docker**（阶段 5）：只为可复现构建、快速部署与自愈；
+  不做多容器拆分、不引入集群编排（K8s/Swarm）。
 - 不双框架并存（FastAPI 迁移一次做完，回滚靠分支与重启脚本）。
 - 不改 SSE 协议、不改前端协议、不改检索链路与向量库。
 - 不为「让测试变快」删任何用例。
@@ -64,7 +67,7 @@ CI 与进程守护**的服务；FastAPI 只在最后换壳，不作为起点。
 ## 4. 阶段与顺序
 
 ```
-阶段 0 分层拆分 ──→ 阶段 1 契约与可观测 ──→ 阶段 4 FastAPI 迁移
+阶段 0 分层拆分 ──→ 阶段 1 契约与可观测 ──→ 阶段 4 FastAPI 迁移 ──→ 阶段 5 容器化部署
 阶段 2 CI 与进程管理（可与 0/1 并行，越早越好）
 阶段 3 可靠性细节（阶段 0 之后任意时刻）
 ```
@@ -76,6 +79,7 @@ CI 与进程守护**的服务；FastAPI 只在最后换壳，不作为起点。
 | 2 | GitHub Actions + ruff + systemd | 半天 | 无（部署方式变） |
 | 3 | 并发上限、超时归因、额度幂等 | 1 天 | 有（并发与排队） |
 | 4 | FastAPI 换壳 | 2–3 天 | 无（协议不变） |
+| 5 | Docker 单容器 + compose 部署（替代 systemd 守护） | 1 天 | 无（部署形态变，端口/路径/协议不变） |
 
 ## 5. 每阶段都守的规矩
 
@@ -95,7 +99,7 @@ CI 与进程守护**的服务；FastAPI 只在最后换壳，不作为起点。
 - `meta` 增加耗时分解 `retrieval_ms` / `llm_first_token_ms` / `llm_total_ms`。
 - 工具调用失败回退（`AI_APPLICATION_ENGINEERING_PLAN.md` Phase 4 已有条目）。
 
-阶段 0–4 本身都不需要 Mac 侧先动。
+阶段 0–5 本身都不需要 Mac 侧先动。
 
 ## 7. 验收基线（服务器侧，每次收口跑）
 
