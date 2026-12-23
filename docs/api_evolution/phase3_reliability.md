@@ -51,14 +51,14 @@ API 层现在有的：`request_timeout`（120s，非流式）、`stream_timeout`
 | 层 | 现有 | 本阶段 |
 |---|---|---|
 | 排队 | 无 | `queue_timeout`（30s）→ 503 busy（§1） |
-| 检索 | 无 | 归 Mac 侧（见下） |
-| 单次 LLM 调用 | 无 | 归 Mac 侧（见下） |
+| 检索 | 无 | 不在本阶段（见下） |
+| 单次 LLM 调用 | 无 | 不在本阶段（见下） |
 | 单轮总时长 | `request_timeout` / `stream_timeout` | 不动 |
 
-**Mac 侧待办**（不阻塞本阶段，写进 `docs/MAC_SIDE_TASKS.md`，原文如下）：
+**本阶段范围外**（不阻塞，另行排期，原文如下）：
 
 ```
-### API 层演进 Phase 3 配套（服务器侧 2026-12-19 提出）
+### API 层演进 Phase 3 配套（2026-12-19 提出）
 - ChatOpenAI 传 request_timeout 与 max_retries（graph.py:325 附近），避免单次调用无限等
 - meta 增耗时分解：retrieval_ms / llm_first_token_ms / llm_total_ms（AgentState 要声明 key，
   否则透传会被静默丢弃——有前车之鉴）
@@ -66,7 +66,7 @@ API 层现在有的：`request_timeout`（120s，非流式）、`stream_timeout`
 ```
 
 API 层预留：`turn_record` 增 `queue_ms`（本阶段写入）；`retrieval_ms` / `llm_ms`
-等 Mac 侧 meta 到位后再透传，`report.py` 读到就聚合、读不到不算。
+等 meta 字段到位后再透传，`report.py` 读到就聚合、读不到不算。
 
 ## 3. 额度幂等（P2，可选，先不做）
 
@@ -115,4 +115,4 @@ for i in 1 2 3 4 5; do curl -s -o /dev/null -w "%{http_code} %{time_total}\n" -X
 ## 6. 不做
 
 不做多进程限流共享（内存限速重启清零，写进已知限制）；不做额度预占/租约；
-不做 LLM 重试（属 Mac 侧）；不改前端。
+不做 LLM 重试（属 `src/rag_agent/`，另行排期）；不改前端。

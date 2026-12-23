@@ -1,7 +1,7 @@
 # API 层演进计划（分层 → 契约 → 工程化 → 换壳 → 容器化）
 
 状态：方案稿 v1（2026-12-19），待执行
-执行侧：服务器侧（`api_server.py`、`docs/`、`tests/` 归服务器侧；`src/rag_agent/` 的改动另列为 Mac 侧待办，见 §6）
+执行：由用户本人按阶段手工执行（无 Mac/服务器两端分工约束，`src/rag_agent/` 的范围外事项见 §6）
 关联：`docs/AI_APPLICATION_ENGINEERING_PLAN.md`（Phase 5 生产化外壳）、`docs/SESSION_STORE_IMPL.md`、
 `docs/DASHBOARD_PLAN.md`、`docs/BLOG_ANALYTICS_PLAN.md`、`docs/EVAL_REDESIGN_PLAN.md`
 
@@ -86,22 +86,22 @@ CI 与进程守护**的服务；FastAPI 只在最后换壳，不作为起点。
 - 一次只做一个阶段；每阶段独立分支、独立提交、可单独回滚。
 - **重构与行为变更分提交**：阶段 0 只搬不改；阶段 1 只增字段。
 - 0–3 阶段路由表、SSE 事件协议、响应字段不变；需要加字段只增不改。
-- 每阶段收口必须服务器侧实跑全量 pytest，数字对不上就停手查。
+- 每阶段收口必须在服务器上实跑全量 pytest，数字对不上就停手查。
 - 完成一个阶段：把该分册的状态行改成「已完成 YYYY-MM-DD」、把偏差与实测数字补进文档，
   再 commit + push（`git -c user.name=herta -c user.email=dlb96@qq.com commit`）。
 - 前端（博客仓库的 `htmls/hollow_knight.html`，另仓库）在 0–3 阶段不需要任何改动。
 
-## 6. 需要 Mac 侧配合的（不阻塞本计划）
+## 6. 本计划范围外的事项（不阻塞）
 
-这些在 `src/rag_agent/`，服务器侧不越界做，只写进 `docs/MAC_SIDE_TASKS.md`：
+这些在 `src/rag_agent/`，不在阶段 0–5 范围内，另行排期：
 
 - 单次 LLM 调用超时与重试（`ChatOpenAI(request_timeout=..., max_retries=...)`）。
 - `meta` 增加耗时分解 `retrieval_ms` / `llm_first_token_ms` / `llm_total_ms`。
 - 工具调用失败回退（`AI_APPLICATION_ENGINEERING_PLAN.md` Phase 4 已有条目）。
 
-阶段 0–5 本身都不需要 Mac 侧先动。
+阶段 0–5 本身都不依赖这些先行。
 
-## 7. 验收基线（服务器侧，每次收口跑）
+## 7. 验收基线（服务器上，每次收口跑）
 
 ```bash
 cd /data/learning/agent
@@ -115,7 +115,7 @@ cd /data/learning/agent
 
 ## 8. 设计权衡（为什么这样设计）
 
-> 2026-12-23 Mac 侧评审后补写。本节只解释取舍的**理由**，不改变任何阶段的范围；
+> 2026-12-23 评审后补写。本节只解释取舍的**理由**，不改变任何阶段的范围；
 > 各分册的「不做」清单是边界，本节是动机。
 
 **为什么顺序是 分层 → 契约 → 换框架，而不是先换框架**

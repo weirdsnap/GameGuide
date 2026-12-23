@@ -132,9 +132,7 @@ api_server.py        ≤ 40 行：re-export 旧名字 + `if __name__ == "__main_
 - [ ] T0-7 `api_server.py` 改薄入口（§5 名单）
 - [ ] T0-8 改 30 处 monkeypatch + conftest 4 处（§4）
 - [ ] T0-9 全量 pytest + 路由表对比 + 本机 loopback 冒烟
-- [ ] T0-10 同步 AGENTS.md：分工一节把 `api_server.py` / `tests/` / `src/gg_api/` 明确归
-  服务器侧（现行文本把 `tests/` 写在 Mac 侧核心代码里，不同步的话两端 agent 下轮还会
-  抢文件）；代码组织一节补 `gg_api` 包结构
+- [ ] T0-10 同步 AGENTS.md：代码组织一节补 `gg_api` 包结构，测试基线数字按实测更新
 - [ ] T0-11 更新本文件状态行 + 总纲执行记录；commit + push
 
 ## 7. 验收
