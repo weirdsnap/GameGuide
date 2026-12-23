@@ -1,7 +1,6 @@
 # API 层演进计划（分层 → 契约 → 工程化 → 换壳 → 容器化）
 
 状态：方案稿 v1（2026-12-19），待执行
-执行：由用户本人按阶段手工执行（无 Mac/服务器两端分工约束，`src/rag_agent/` 的范围外事项见 §6）
 关联：`docs/AI_APPLICATION_ENGINEERING_PLAN.md`（Phase 5 生产化外壳）、`docs/SESSION_STORE_IMPL.md`、
 `docs/DASHBOARD_PLAN.md`、`docs/BLOG_ANALYTICS_PLAN.md`、`docs/EVAL_REDESIGN_PLAN.md`
 
