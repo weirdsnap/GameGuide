@@ -64,9 +64,15 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# 时区数据：额度按天重置与 turns 分桶走 time.localtime()（api_server.py:206/448），
+# 容器默认 UTC 会让额度在北京时间早 8 点重置——slim 未必带 tzdata，显式装（见 §9）
+RUN apt-get update && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
 # 依赖层单独缓存：requirements.txt 没变就不重装（faiss/chromadb/fastembed 占大头）
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+ARG PIP_INDEX_URL=""
+RUN pip install --no-cache-dir ${PIP_INDEX_URL:+-i "$PIP_INDEX_URL"} -r requirements.txt
 
 # 应用代码（api_config.json / .env / data / games 不入镜像，运行期挂载）。
 # --chown 顺带完成属主对齐：不要事后 chown -R，那会把前面每层的文件整体复制一遍，
@@ -142,6 +148,7 @@ services:
     stop_grace_period: 60s        # 对齐 api.sh 的 30s 优雅等待；默认 10s 会砍断在途流式
     env_file: .env                # DeepSeek key 等，宿主机文件，不入镜像
     environment:
+      TZ: Asia/Shanghai        # 必须：配额日期/turns 分桶按本地时区（见 §9）
       FASTEMBED_CACHE_PATH: /app/.cache/fastembed
       HF_HUB_OFFLINE: "1"
       GAMEGUIDE_LOG_FILE: ""      # 留空 → 只写 stdout，交给 docker json-file 轮转
@@ -227,6 +234,7 @@ cd /data/learning/agent && git pull && docker compose build && docker compose up
 ## 6. 验收
 
 - `docker compose ps` → `Up ... (healthy)`（HEALTHCHECK 转 healthy）。
+- `docker compose exec api date +%Z` 输出 `CST`（时区没漂，见 §9）。
 - `curl -s 127.0.0.1:8765/healthz` 200，且 `/api/status` 的 version 不是 unknown。
 - 看板闸门三条仍然成立：本机直连 `/dashboard` 200；带 `X-Forwarded-For` 404；
   经 Caddy 的公网请求 404。
@@ -262,6 +270,43 @@ cd /data/learning/agent && git pull && docker compose build && docker compose up
 - **磁盘增长**：每次 build 留 dangling image，定期 `docker image prune -f`；
   json-file 日志上限 8MB × 3，不会像老式 jsonl 一样无限涨。
 - **容器里的 git 缺失**：version 变 unknown 会让监控误判；§5-2 必须一起上。
+- **时区漂移**：漏装 tzdata 或漏设 `TZ` 会让额度重置点与 turns 分桶静默漂到 UTC，
+  没有任何报错——靠 §6 的 `date +%Z` 验收项与 §9 说明挡住。
 - 不做：K8s、Swarm、多容器拆分（API/前端不拆）、镜像推送 GHCR（可后续单独加）、
   容器内跑 embedding 构建（红线）、把 `data/` 放进 named volume 迁移到 `/var/lib/docker`
   （数据必须留在 `/data/learning/agent/data`，分析脚本与运维脚本都按这个路径读）。
+
+## 9. 设计补强（2026-12-23 评审补充）
+
+**容器时区必须显式钉住（评审新发现的静默漂移点）**
+
+额度按天重置与 turns 落库分桶都走 `time.localtime()`（实证：`api_server.py:206` 的
+`_day_key`、`:448`/`:481` 的按日分桶），容器默认时区是 UTC——不设 `TZ` 的话，
+每日额度会在北京时间早上 8 点重置、`data/turns/*.jsonl` 按 UTC 日期分文件，
+全部静默出错、没有任何报错。所以 Dockerfile 里显式装 `tzdata`、compose 里设
+`TZ=Asia/Shanghai` 两处一起钉（`time.localtime` 走 libc 时区库，Python 侧的
+`zoneinfo`/pip 版 tzdata 帮不上忙）。验收项：`docker compose exec api date +%Z` → `CST`。
+
+**升级停机窗口是存在的，写明可接受**
+
+host 网络 + 单容器做不了滚动升级：`up -d` 重建容器的几秒里 8765 没人接。
+可接受的依据是启动路径上**不加载 FAISS**——`vectorstore._load_vectorstore` 的
+lru_cache 在首次检索才触发，停机窗口 ≈ 进程 import + 绑端口（秒级）。
+代价转移到了升级后的第一个请求（首个游戏的首次检索要读库，BG3 为数秒）。
+运维预期写死：升级瞬间的失败请求重试即可，不追求零停机；若哪天要追求，
+那是双容器 + 端口切换的议题，不在本阶段范围。
+
+**构建加速：可选的 pip 镜像 build arg**
+
+服务器在国内，依赖变更时 `pip install` 直连 PyPI 可能拖到十几分钟。Dockerfile 的
+`ARG PIP_INDEX_URL` 就是为此留的口子：不传走默认 PyPI（可复现性承诺不变），
+构建慢时传 `PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple docker compose build`。
+依赖集合本身不变，变的只是下载源。
+
+**chromadb 疑似死依赖，移除可明显瘦身（阶段 5 前置小项）**
+
+`requirements.txt:16` 声明了 `chromadb>=0.5.0`，但 2026-12-23 全仓 `.py` grep
+零引用（已排除 venv）——它拖着一串传递依赖，是镜像体积与安装时长的大头之一。
+做法：单独一个提交移除 + 全量 pytest + 一次 `mac_prepare_build.sh` 建库冒烟，
+确认无隐藏引用（动态 import、插件式加载）后再进容器阶段；
+若发现隐藏引用则保留，并回来把本条划掉注明原因。

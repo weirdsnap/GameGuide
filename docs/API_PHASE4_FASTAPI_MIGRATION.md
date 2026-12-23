@@ -58,6 +58,8 @@ POST /api/sessions/{session_id}/reset      DELETE /api/sessions/{session_id}
 - [ ] **看板闸门**：`dashboard_denied` 照搬（`request.client.host` 在回环 + 三组代理头
       皆无 + 总开关）；经 Caddy 的请求仍须 404 而不是 403（不暴露存在）。
 - [ ] **客户端 IP**：`trusted_proxies` 逻辑照搬（`request.client.host` 替代 `request.remote`）。
+- [ ] **uvicorn 参数**：`proxy_headers=False`（X-Forwarded-For 的信任与解析只由应用层
+      `_client_ip` 做，不允许 uvicorn 再改写一层，理由见 §8）。
 - [ ] **后台任务**：`cleanup_loop` / `metrics_loop` 用 `lifespan`（asynccontextmanager）
       启动与取消，等价于现在 `on_startup/on_cleanup`。
 - [ ] **`/api/hit`**：仍读 `text/plain` 原始 body、恒 204、限速器照旧。
@@ -114,3 +116,47 @@ bash scripts/deploy/smoke_api.sh 127.0.0.1:8765
 
 多 worker（内存限制）、gunicorn、uvicorn `--reload`（生产）、
 把 SQLite 换成网络数据库、给 `/docs` 开公网、改检索链路。
+
+## 8. 关键实现决策（2026-12-23 评审补充）
+
+**uvicorn 运行参数**
+
+```python
+uvicorn.run(app, host=..., port=..., proxy_headers=False)
+```
+
+- `proxy_headers=False` 是刻意的：uvicorn 默认对来自 127.0.0.1 的对端采信
+  `X-Forwarded-For` 并改写 `request.client.host`。我们自己的 `_client_ip` /
+  `trusted_proxies` 已经在做这件事，两层同时解析 XFF 必然漂移（uvicorn 只认
+  X-Forwarded-For/Proto 两个头，信任口径写死在 `forwarded_allow_ips`，语义跟我们
+  的 `trusted_proxies` + 三组代理头不完全一样）。关掉它，`request.client.host`
+  永远是对端真实地址（经 Caddy 即 127.0.0.1），与 aiohttp 现状逐字节对齐，
+  看板闸门与限流口径零改动。
+- uvicorn 不对响应总时长设限，`timeout_keep_alive` 只管空闲长连接复用、与 SSE
+  无关（SSE 是响应流），默认值即可；`stream_timeout` 仍由应用层自己包住生成器。
+- 不开 `--reload`、不启用 ws（无 WebSocket 路由）。
+
+**线程模型：handler 保持 `async def` + `asyncio.to_thread`**
+
+FastAPI 允许把同步 handler 定义成 `def` 由 starlette 自动丢线程池——不走这条路，
+保持现状写法 `async def` + `await asyncio.to_thread(state.ask, ...)`
+（现状见 `api_server.py:795`）。理由：阶段 3 的信号量必须在事件循环里 `await`
+获取，`def` 路由会把「取信号量 → 跑 ask」拆进不同执行上下文，排队语义变复杂；
+显式 to_thread 与 aiohttp 逐行同构，回归时可直接对照。
+
+**SSE 的实现映射**
+
+aiohttp 的「写一行 flush 一行」对应 starlette 的 `StreamingResponse(async_gen)`：
+产出端仍是独立 task + `asyncio.Queue`，消费端
+`asyncio.wait_for(queue.get(), keepalive_s)` 超时写 `: keepalive`。
+断连在 FastAPI 侧没有「写入抛 ConnectionResetError」的等价物，要每轮循环显式
+`await request.is_disconnected()`，为真则取消上游 task、按 partial 落库。
+注意它依赖 ASGI 层收到断开事件，对移动网络/NAT 的「静默消失」探测可能滞后——
+§4 冒烟里的中途断连实测就是钉这个行为的，不能省。
+
+**`request.client` 可能为 `None`**
+
+ASGI scope 不保证 client 字段（lifespan/传输层差异），直接 `request.client.host`
+有 AttributeError 风险。入口统一封装一个 `client_host(request) -> str`
+（为 None 时按 `127.0.0.1` 兜底并记 warning——能走到这的请求只可能来自本机
+传输层），所有闸门与限流只调这个函数，不散落直取。
