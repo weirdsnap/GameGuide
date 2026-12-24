@@ -171,3 +171,34 @@ curl -s 127.0.0.1:8765/healthz; curl -s 127.0.0.1:8765/readyz
 不改 SSE 协议（事件类型与字段不动）；不改前端；不给配额/限速加 Redis；
 不把 `api_config.json` 换成 env-only（阶段 0 的 `load_config` 保持原样，只补类型校验）；
 不接 OpenTelemetry / Prometheus。
+
+## 8. 附：契约先行详解（2026-12-24，配合 server/ 沙箱实践）
+
+**契约** = 接口的形状，精确到字段级：端点、方法、请求参数与类型、响应结构、
+错误形状与状态码。它是 server 与 client 之间的「法律文本」。
+
+**为什么先行**
+
+1. **契约是迁移的验收标准**：换掉框架后凭什么说「行为不变」？靠契约固化成代码后，
+   新旧实现对同一组请求字段级一致——「协议不变」从口号变成 CI 里能跑的检查。
+2. **契约是协作界面**：前端在另一个仓库，不读后端代码，照 `AskResponse` 字段名渲染。
+3. **写模型逼你先把数据想清楚**：`question` 允许空吗、`history` 缺省是 `[]` 还是
+   `None`——这些决定发生在写逻辑之前，而不是出 bug 之后。
+
+**FastAPI/pydantic：一份模型、三个用途（单一事实来源）**
+
+- `body: AskRequest` → 入站校验：不符合模型的请求到不了 handler；
+- `response_model=AskResponse` → 出站校验 + **过滤**：多塞的内部字段会被剥掉，
+  实现细节不会意外泄漏出契约边界；
+- 两个模型 → 自动生成 OpenAPI（`/docs`），模型变文档跟着变，永不漂移。
+
+校验规则的分层：类型/必填是形状检查，放字段声明；`strip`、拒空白这类带语义的
+规则放 `@field_validator`——集中、可测，handler 里不留一行校验代码。
+
+**契约即承诺，默认行为撞上承诺时承诺赢**：FastAPI 对校验失败默认返回 422，
+而我们对前端的承诺是 400 + `{"error": ...}`（前端把 error 当回答渲染）。
+必须显式注册 `RequestValidationError` 异常处理器把 422 翻译成 400
+（落地见 `phase4_fastapi_migration.md` 检查表「校验错误」一条）。
+
+企业语境对应 **contract-first / API-first development**：先评审契约、再写实现、
+用契约测试守住实现不偏离。
