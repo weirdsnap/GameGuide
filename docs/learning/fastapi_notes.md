@@ -147,8 +147,28 @@ SQL 数据库（有自己的 SQLite 层）、静态文件/模板、WebSockets、
 | 手写校验 → 400 | 校验失败默认 422 → exception_handler 翻译成 400 |
 | `/docs` 无 | 自带 `/docs` + `/openapi.json`（注意限回环访问） |
 
-## 7. 概念速查
+## 7. Python 导入机制（排障用）
 
+**包的前提**：目录里有 `__init__.py`（可为空）才是包；相对导入
+（`from .x import y`）只在「文件作为包的一部分被加载」时有效。
+
+**两种启动方式决定 sys.path**（import 错误诊断的第一把钥匙）：
+
+- `python 路径/文件.py` → 文件是无主脚本（`__main__`，不属于任何包），
+  **脚本所在目录**进 sys.path；相对导入直接炸
+  （"attempted relative import with no known parent package"）；
+- `python -m 包.模块` → 以包为单位加载，**当前目录**进 sys.path，
+  相对导入可用。项目内启动一律用这种：`python -m server.main`。
+
+**连锁错误**：相对导入报错时，把 `.` 删掉只是「绕」——文件变成顶层模块加载
+（模块名污染，如 `schemas` 这种通用名易撞车），且换启动方式就坏。
+正确修法是补齐 `__init__.py` + 恢复相对导入 + `-m` 启动。
+
+**终极解法**：`pip install -e .`（editable 安装，见 §7 pyproject）之后，
+包在任何启动方式、任何 cwd 下都是同一个包——项目从 sys.path hack 走到
+打包就是为了消掉「启动方式决定 import 成败」的脆弱性。
+
+## 8. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
