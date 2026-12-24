@@ -80,6 +80,15 @@ validator 是黑盒代码，只有执行时才暴露。
 4. 生效顺序：`Field(max_length)` 在类型校验阶段、**先于** field_validator——
    要知道自己的错误按什么顺序出现。
 
+**嵌套模型**（给 `history` 建模的实例）：`list[dict]` 里的 dict 也换成模型，
+pydantic 递归校验，错误精确定位到 `history.2.content`（裸 dict 时同样的错误
+会在 agent 层深处 KeyError）。设计依据是**去下游查真实消费**：本项目
+`graph.py:459` 只认 `role ∈ {user, assistant}` → 所以 `role` 用
+`Literal["user", "assistant"]` 而不是 `str`（传 system 从「静默丢弃」变「边界
+拒绝」）。pydantic 默认忽略未声明字段 → 前端多传键不会破，向后兼容安全。
+边界上用 `[m.model_dump() for m in history]` 转回 list[dict] 再传给 agent 层，
+agent 零改动。
+
 `response_model=X` 双职责：出站校验 + **过滤**（多塞的内部字段被剥掉，
 实现细节不漏出契约边界）。
 
