@@ -13,8 +13,10 @@
 
 - **可复现构建**：系统 Python、apt 依赖、环境变量差异全部消失；依赖锁死在
   `requirements.txt`（`fastembed==0.5.1` 钉死更关键——换版本 = 语义空间静默切换）。
-- **快速部署**：新机器 / 重装系统只差 `git clone` + 一份 `.env` + 挂载数据目录，
-  `docker compose up -d` 一条命令起服务；不再人工建 venv、装依赖。
+  **构建在 CI 完成**（阶段 2 §1 `image` job，构建产物推 GHCR），服务器 2 核不用扛
+  pip install 的 5–8 分钟。
+- **快速部署**：新机器 / 重装系统只差一份 `.env` + 挂载数据目录，
+  `docker compose pull && up -d` 两条命令起服务；不再人工建 venv、装依赖。
 - **自愈与开机自启**：`restart: unless-stopped` 接管阶段 2 里 systemd 的角色，
   进程挂了自动拉起、机器重启后自动回来（当前遗留缺口）。
 - **声明式运维**：compose 文件就是部署事实来源，升级 = 重建镜像 + `up -d`，
@@ -137,11 +139,12 @@ api_config.json
 ```yaml
 services:
   api:
-    build:
-      context: .
-      args:
-        GAMEGUIDE_VERSION: ${GAMEGUIDE_VERSION:-unknown}
-    image: gameguide-api:${GAMEGUIDE_TAG:-latest}
+    image: ghcr.io/weirdsnap/gameguide-api:${GAMEGUIDE_TAG:-latest}  # CI 构建推送（阶段 2 §1 image job）
+    # 本地构建兜底（GHCR 不可达时）：取消注释并 docker compose build
+    # build:
+    #   context: .
+    #   args:
+    #     GAMEGUIDE_VERSION: local
     container_name: gameguide-api
     network_mode: host            # 必须：见 §1，看板闸门与客户端 IP 依赖真回环来源
     restart: unless-stopped       # 自愈 + 开机自启（替代阶段 2 的 systemd unit）
@@ -162,7 +165,7 @@ services:
       options:
         max-size: "8m"            # 与进程自带轮转同档：8MB × 3
         max-file: "3"
-    # 内存上限先不开：RSS 实测 754MB，available 约 1.8G，观察一周再定（同阶段 2 §3）。
+    # 内存上限先不开：RSS 实测 754MB，available 约 1.8G，观察一周再定（同阶段 2 §5）。
     # 开时用：
     # deploy:
     #   resources:
@@ -194,29 +197,36 @@ services:
 # load_config() 写入时报 IsADirectoryError，排障很迷惑——先确认文件在
 test -f /data/learning/agent/api_config.json
 kill $(cat /data/learning/agent/api_server.pid)
-docker compose -f /data/learning/agent/compose.yaml build
+docker compose -f /data/learning/agent/compose.yaml pull
 docker compose -f /data/learning/agent/compose.yaml up -d
 ```
 
-日常升级（收口偏好：拉代码 → 重建 → 起）：
+日常升级（收口偏好：拉运维文件 → 拉镜像 → 起）：
 
 ```bash
-cd /data/learning/agent && git pull && docker compose build && docker compose up -d
+cd /data/learning/agent && git pull && docker compose pull && docker compose up -d
 ```
 
 说明：
 
-- `compose build` 会强制重建镜像；依赖没改时只跑缓存层，1 分钟内完成；
-  依赖改了首次 5–8 分钟（2 核）。
-- 升级完 `docker image prune -f` 清掉悬空旧镜像（`build` 每次会留一层 dangling，
-  盘上 29G 可用但别放任涨）；需要留版本时给 `GAMEGUIDE_TAG` 打标。
+- **镜像是交付单元**：CI 的 `image` job 在每次 main 合并后构建并推送
+  `ghcr.io/weirdsnap/gameguide-api:<short sha>` 与 `:latest` 两个 tag。
+  服务器只做 pull（秒级），2 核本地 build 的 5–8 分钟成为历史。
+- **`git pull` 在 pull 模式下只为拿 compose.yaml 等运维文件**——代码在镜像里，
+  服务器工作区不再参与运行（`data/`、`games/`、`.cache` 仍是 bind mount 的运行资产）。
+- **GHCR 可见性**：首次推送后到仓库 Packages 页把 `gameguide-api` 设为 public；
+  否则服务器要先 `docker login ghcr.io`（PAT 勾 `read:packages`）。
+- 升级完 `docker image prune -f` 清掉悬空旧镜像（盘上 29G 可用但别放任涨）；
+  回滚版本留 `GAMEGUIDE_TAG=<short sha>` 指定旧镜像即可。
 - **向量库 / SQLite 更新流程不变**：`vectorstores.sh` 传到宿主机 `games/` 后，
   `docker compose restart api` 即可生效（进程启动时加载 FAISS，与现在一样）。
-- **回滚**（30 秒内）：`docker compose down` 后 `bash scripts/deploy/api.sh`——
-  宿主机 `.venv` 与 `api.sh` 都保留，不删；这就是容器化失败的逃生口。
-- **systemd 与容器的关系**：做了本阶段就**不装**阶段 2 §3 的 systemd unit，
+- **回滚**（30 秒内）：`GAMEGUIDE_TAG=<旧 sha> docker compose up -d`——
+  镜像 tag 就是提交号，回滚**不需要** revert 代码；
+  `docker compose down` 后 `bash scripts/deploy/api.sh` 仍是最后的逃生口，
+  宿主机 `.venv` 与 `api.sh` 都保留，不删。
+- **systemd 与容器的关系**：做了本阶段就**不装**阶段 2 §5 的 systemd unit，
   容器 `restart` 策略接管守护与自启；阶段 2 的 CI 与 ruff 照做，互不影响。
-- 新增 `scripts/deploy/docker.sh` 可选：只做 `build|up|down|logs|status` 五个子命令的
+- 新增 `scripts/deploy/docker.sh` 可选：只做 `pull|up|down|logs|status` 五个子命令的
   壳，一条命令一个动作（给不想记 compose 参数的日常操作用）。
 
 ## 5. 需要动的代码/配置（很少）
@@ -224,9 +234,9 @@ cd /data/learning/agent && git pull && docker compose build && docker compose up
 1. 新增 `Dockerfile`、`.dockerignore`、`compose.yaml`（纯运维文件，不动业务逻辑）。
 2. **version 注入**：`/api/status` 的 `_app_version()` 靠 `git describe`，容器里没有
    `.git` → 退回 `config["version"]`（`unknown`）。最小改法：`_app_version()` 开头加
-   `os.environ.get("GAMEGUIDE_VERSION")` 优先返回，compose 的 build arg 写成
-   `ENV GAMEGUIDE_VERSION=${GAMEGUIDE_VERSION}`，部署时传
-   `GAMEGUIDE_VERSION=$(git describe --tags --always --dirty)`。一条测试覆盖：
+   `os.environ.get("GAMEGUIDE_VERSION")` 优先返回；值由 CI 的 `image` job 用
+   build arg 传入（提交 short sha，见阶段 2 §1），本地兜底构建时传
+   `GAMEGUIDE_VERSION=local`。一条测试覆盖：
    环境变量存在时 `/api/status` 的 version 等于它。
 3. 其余零改动：看板闸门、`_client_ip`、SSE、限额限速、日志轮转逻辑全部复用
    （host 网络 + 环境变量覆盖已覆盖全部差异）。
@@ -234,6 +244,7 @@ cd /data/learning/agent && git pull && docker compose build && docker compose up
 ## 6. 验收
 
 - `docker compose ps` → `Up ... (healthy)`（HEALTHCHECK 转 healthy）。
+- `docker compose pull` 秒级完成，`docker images` 里能看到 `ghcr.io/.../gameguide-api:<short sha>`。
 - `docker compose exec api date +%Z` 输出 `CST`（时区没漂，见 §9）。
 - `curl -s 127.0.0.1:8765/healthz` 200，且 `/api/status` 的 version 不是 unknown。
 - 看板闸门三条仍然成立：本机直连 `/dashboard` 200；带 `X-Forwarded-For` 404；
@@ -250,6 +261,7 @@ cd /data/learning/agent && git pull && docker compose build && docker compose up
   新增一条「`GAMEGUIDE_VERSION` 优先」用例与若干部署契约测试（见下）。
 - 建议同时落 `tests/test_deploy_contract.py`（纯文本断言，不启容器）：
   `compose.yaml` 含 `network_mode: host` 且无 `ports:`、`stop_grace_period >= 60s`、
+  `image` 指向 `ghcr.io/`（防手滑改回本地 build）、
   `Dockerfile` 非 root（有 `USER`）、`requirements.txt` 仍是 `fastembed==0.5.1`、
   `.dockerignore` 排除 `data` 与 `games`。这几条一被改错就是线上静默事故，值得钉成测试。
 
@@ -265,11 +277,13 @@ cd /data/learning/agent && git pull && docker compose build && docker compose up
   靠 §6 的契约测试挡住。
 - **忘记挂 `.cache/fastembed` 或漏 `HF_HUB_OFFLINE=1`**：启动等 139 秒甚至检索失败。
 - **双进程抢端口**：切换前确认旧进程退了（`ss -ltn | grep 8765` 为空或只剩容器）。
-- **镜像构建 OOM**：2 核 4G 下 pip 装 wheel 属解压型，正常不会；若触发，
-  宿主机 swap 已有 2G，可临时开 `DOCKER_BUILDKIT=1`，不要为此瘦身依赖。
-- **磁盘增长**：每次 build 留 dangling image，定期 `docker image prune -f`；
+- **镜像构建失败**：构建在 CI 跑（内存充足），服务器的 OOM 风险已随构建外移消失；
+  CI 构建挂了只会没有新镜像可 pull，线上不受影响——这正是构建/运行分离的容错收益。
+- **磁盘增长**：每次 pull 新版本会留旧镜像，定期 `docker image prune -f`；
   json-file 日志上限 8MB × 3，不会像老式 jsonl 一样无限涨。
 - **容器里的 git 缺失**：version 变 unknown 会让监控误判；§5-2 必须一起上。
+- **GHCR 不可达**：compose.yaml 里保留注释掉的 `build:` 兜底路径，
+  临时取消注释 `docker compose build && up -d` 即可，不要因此改回服务器本地构建为主。
 - **时区漂移**：漏装 tzdata 或漏设 `TZ` 会让额度重置点与 turns 分桶静默漂到 UTC，
   没有任何报错——靠 §6 的 `date +%Z` 验收项与 §9 说明挡住。
 - 不做：K8s、Swarm、多容器拆分（API/前端不拆）、镜像推送 GHCR（可后续单独加）、
@@ -299,8 +313,9 @@ lru_cache 在首次检索才触发，停机窗口 ≈ 进程 import + 绑端口�
 **构建加速：可选的 pip 镜像 build arg**
 
 服务器在国内，依赖变更时 `pip install` 直连 PyPI 可能拖到十几分钟。Dockerfile 的
-`ARG PIP_INDEX_URL` 就是为此留的口子：不传走默认 PyPI（可复现性承诺不变），
-构建慢时传 `PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple docker compose build`。
+`ARG PIP_INDEX_URL` 就是为此留的口子（本地兜底构建用；CI 构建默认走 PyPI）：不传走默认
+PyPI（可复现性承诺不变），构建慢时传
+`PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple docker compose build`。
 依赖集合本身不变，变的只是下载源。
 
 **chromadb 疑似死依赖，移除可明显瘦身（阶段 5 前置小项）**

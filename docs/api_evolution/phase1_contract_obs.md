@@ -9,12 +9,13 @@
 
 ## 0. 目标
 
-四件事，各自独立可提交：
+五件事，各自独立可提交：
 
 1. 请求/响应有模型（`schemas.py`，pydantic v2，已在依赖里）。
 2. 错误体统一，加全局异常处理器。
 3. `request_id` 贯通日志与 turn 记录。
 4. `/healthz` 与 `/readyz` 两个探针。
+5. `/metrics` Prometheus 指标端点（§5，企业可观测实践）。
 
 ## 1. 请求与响应模型
 
@@ -114,7 +115,32 @@
   用户名**（回给外部的最小信息）。
 - 探针本身必须永远不抛异常：任何检查内部 try/except → 记 false。
 
-## 5. 测试与验收
+## 5. Prometheus /metrics（企业可观测实践）
+
+`GET /metrics`：用 `prometheus_client`（新增依赖，纯 Python、单进程、零外部服务）
+暴露 RED 指标，先只出四类：
+
+| 指标 | 类型 | 说明 |
+|---|---|---|
+| `http_requests_total{route,method,status}` | Counter | 请求量（RED 的 R/E） |
+| `http_request_duration_seconds{route}` | Histogram | 耗时分布，桶 0.5/1/2/5/10/30/60（LLM 特性决定桶偏大） |
+| `ask_in_flight` / `ask_queue_waiting` | Gauge | 阶段 3 的并发计数直接复用，本阶段先恒 0 占位 |
+| `llm_call_duration_seconds` | Histogram | 等 `src/rag_agent/` 的 meta 耗时分解到位后接，先不埋 |
+
+约束：
+
+- **路由标签必须用路由模板**（`/api/sessions/{session_id}`），禁止用实际路径——
+  否则每个 session id 生成一条时间序列，label 爆炸会把指标内存打爆。
+- 与 `/healthz` 同级挂在 8765，公网可达：只含计数与分布，无敏感信息。
+- 埋点放进 request_id 中间件顺手做（计时从 request 进来到响应发出），
+  不为指标单加一层中间件。
+- **先不接 Grafana**：指标本身是资产，攒一周数据后可接 Grafana Cloud 免费档做面板
+  （独立小任务，不阻塞本计划）；本地不自建 Grafana（内存红线）。
+
+测试加两条：`/metrics` 返回 200 且含 `http_requests_total`；发过一条
+`/api/sessions/abc123` 请求后指标里没有出现 `abc123`（label 用的是路由模板）。
+
+## 6. 测试与验收
 
 新增 `tests/test_api_contract.py`（约 12 条）：
 
@@ -140,7 +166,7 @@ curl -s 127.0.0.1:8765/healthz; curl -s 127.0.0.1:8765/readyz
 - 更新本文件状态行与新增用例数；
 - 在 `README.md` §9 执行记录里填一行。
 
-## 6. 不做
+## 7. 不做
 
 不改 SSE 协议（事件类型与字段不动）；不改前端；不给配额/限速加 Redis；
 不把 `api_config.json` 换成 env-only（阶段 0 的 `load_config` 保持原样，只补类型校验）；
