@@ -1,0 +1,134 @@
+# FastAPI 学习笔记
+
+> 个人速查用，随学习进度持续补充。配合 `server/` 沙箱与
+> `docs/api_evolution/`（演进方案）使用。
+> 原则：**声明式 API——你写类型标注，框架干活。**
+
+---
+
+## 1. 心智模型
+
+**两层结构**：FastAPI 只是框架（路由/校验/文档），不干网络；网络由
+ASGI 服务器（uvicorn）负责。ASGI = 服务器与框架之间的标准异步接口
+（对比：aiohttp 是框架+服务器二合一，所以以前看不到这一层）。
+
+```
+客户端 ──HTTP──> uvicorn（监听端口、解析 HTTP）──ASGI──> FastAPI（路由、handler）
+```
+
+**声明式 API**：handler 的函数签名就是接口声明。FastAPI 启动时读类型标注，
+按规则决定每个参数从请求哪部分取——你写标注，框架干活。
+
+**启动方式**（等价三选一，项目用第三种）：
+
+```python
+uvicorn main:app --port 8000          # CLI，模块:变量
+fastapi dev main.py                   # FastAPI CLI（读 pyproject 的 [tool.fastapi] entrypoint）
+uvicorn.run(app, port=8000, proxy_headers=False)   # 代码内启动（项目选择：可控、入口统一）
+```
+
+## 2. 参数注入规则（看签名心算端点要什么）
+
+| 参数形态 | 来源 |
+|---|---|
+| 名字在路径里（`/x/{session_id}`） | 路径参数 |
+| 标量（`int`/`str`/`bool`）、无标注 | 查询参数 |
+| `BaseModel` 子类（单个） | 请求体（整个 JSON 即模型） |
+| `BaseModel` 子类（多个） | body 按键嵌套：`{"item": {...}, "user": {...}}` |
+| `Query()` / `Path()` / `Body()` | 按标注强制（标量进 body 用 `Body()`） |
+| `Depends(...)` | 依赖注入（不是请求数据） |
+
+实践原则：**一个端点一个 body 模型**，字段全收进去（多模型按键嵌套会改变
+body 形状 = 改契约，前端要跟着改）。
+
+## 3. BaseModel 与 field_validator
+
+`BaseModel`：声明式数据容器（形似 dataclass），多三样能力：
+**解析**（JSON→对象，类型能转则转）、**校验**（失败抛 ValidationError）、
+**导出 JSON Schema**（喂 OpenAPI）。声明字段即白捡 `__init__`/校验/序列化。
+
+数据流（入站）：
+
+```
+JSON body → 类型检查（转不了 → ValidationError）
+          → field_validator（业务规则，拿到的 v 已过类型检查；
+            return 值写回字段；raise ValueError → 收集进 ValidationError）
+          → handler 拿到干净对象
+```
+
+`field_validator` 放**语义规则**（strip、拒空白）；类型/必填放**字段声明**。
+handler 里因此一行校验代码都没有。
+
+`response_model=X` 双职责：出站校验 + **过滤**（多塞的内部字段被剥掉，
+实现细节不漏出契约边界）。
+
+## 4. 两条契约（别混）
+
+```
+前端 ──① HTTP 契约──> server ──② 函数契约──> rag_agent
+     schemas.py              ask()/ask_stream() + meta 字典
+```
+
+- ① 对外公开，改动 = 违约 → **只增不改**（字段可加，名字/状态码/形状不改）。
+- ② 内部接口，想改就改，两边同步改完即可（现在还是「字典约定」，将来可建模）。
+
+**框架默认 vs 既有承诺，承诺赢**（两处实例）：
+- FastAPI 校验失败默认 **422**；线上承诺是 **400 + {"error": ...}**
+  （前端把 error 当回答渲染）→ 注册 `RequestValidationError` handler 翻译。
+- 旧 `_int_query` 对 `?limit=abc` **静默回退默认值**；`Query(int)` 会直接报错。
+  迁移时要么按承诺保留旧行为，要么确认前端不传非法值后采用新行为。
+
+## 5. 教程章节阅读地图
+
+必看（按序）：第一步 → 请求体 → 请求体-字段 → 请求体-嵌套模型 →
+声明请求示例数据 → 响应模型-返回类型 → 响应状态码 → 处理错误 →
+依赖注入-第一步 → 类作为依赖 → 子依赖 → 更大的应用-多文件 → 中间件 → 测试。
+
+扫一眼：路径参数与数值校验、查询参数与字符串校验、查询参数模型、
+额外模型、路径操作配置（tags/summary/deprecated）、yield 依赖、
+JSON 兼容编码器、元数据和文档 URL、后台任务。
+
+进阶指南挑：自定义响应（StreamingResponse，SSE 用）、直接返回响应 +
+使用 Request（`is_disconnected()` 断连检测）、Lifespan 事件（后台 loop 起停）、
+在代理后面（对照我们 `proxy_headers=False`）、设置和环境变量
+（pydantic-settings）、异步测试（httpx + ASGITransport + LifespanManager）。
+
+跳过：请求体-多个参数、请求体-更新、额外数据类型、Cookie/Header 参数
+（XFF 走中间件直读）、表单/文件全系列、**Security 全章（无密码）**、
+SQL 数据库（有自己的 SQLite 层）、静态文件/模板、WebSockets、子应用。
+
+注意：教程示例是「单文件挂 app」最简形态；项目结构以「更大的应用」
+（APIRouter + create_app 工厂 + Depends）为准。
+
+## 6. 旧（aiohttp）→ 新（FastAPI）对照表
+
+| aiohttp（api_server.py） | FastAPI |
+|---|---|
+| `app.router.add_post("/api/ask", handle_ask)` | `@router.post("/api/ask")` 装饰器（声明即注册） |
+| 19 行集中注册 | 按业务拆 `APIRouter`，`include_router` 汇总 |
+| `body = await request.json()` + `body.get` | `body: AskRequest` 入参注入 |
+| `_int_query()` 手写夹取 | `Query(50, ge=1, le=200)`（行为差异见 §4） |
+| `cors_middleware` 手写 | 中间件层（别叠 Starlette CORSMiddleware，会重复头） |
+| `on_startup` / `on_cleanup` | `lifespan`（asynccontextmanager） |
+| `web.run_app(app, ...)` | `uvicorn.run(app, proxy_headers=False)` |
+| `request.remote` | `request.client.host`（**可能为 None**，要兜底） |
+| 写入抛 ConnectionResetError 探断连 | 每轮 `await request.is_disconnected()` |
+| `web.StreamResponse` + 手写 SSE | `StreamingResponse(async_gen)` |
+| 手写校验 → 400 | 校验失败默认 422 → exception_handler 翻译成 400 |
+| `/docs` 无 | 自带 `/docs` + `/openapi.json`（注意限回环访问） |
+
+## 7. 概念速查
+
+- **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
+  单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
+- **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
+  `proxy_headers=False` = 不让它改写客户端 IP（我们自己的 trusted_proxies 逻辑做）。
+- **OpenAPI**：描述 HTTP API 的机器可读标准（YAML/JSON）；FastAPI 从模型
+  自动生成 `/openapi.json` 和 `/docs`（Swagger UI，可在线试调）。
+- **uv**（Astral）：新一代 Python 包管理器（`uv add/sync/lock`），与 uvicorn 无关。
+- **pyproject.toml**：Python 项目标准配置（`[project]` 依赖元数据 /
+  `[build-system]` 打包 / `[tool.*]` 各工具配置）。本项目已建（src 布局，
+  `pip install -e .` 后 `rag_agent` 全局可 import，sys.path hack 退役）。
+- **entrypoint**：程序/容器从哪开始执行。Docker 里 `ENTRYPOINT`（主程序）+
+  `CMD`（默认参数，可被 docker run 参数覆盖）；我们只设 CMD，方便
+  `docker run img bash` 进容器排障。
