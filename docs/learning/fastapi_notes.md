@@ -59,6 +59,17 @@ JSON body → 类型检查（转不了 → ValidationError）
 `field_validator` 放**语义规则**（strip、拒空白）；类型/必填放**字段声明**。
 handler 里因此一行校验代码都没有。
 
+**约束三层，能用下层就不用上层**：
+
+1. 类型标注（`str`/`int`）——最粗的形状；
+2. `Field(...)`——声明式约束（`max_length`/`ge`/`le`/`pattern`）+ 文档元数据
+   （`description`/`examples` 进 OpenAPI，纯为 `/docs` 服务）；
+3. `field_validator`——命令式，只有「要加工（strip 写回）、逻辑复杂」时才用；
+   跨字段规则用 `@model_validator`（管整个模型）。
+
+理由：声明式约束会翻译成 JSON Schema，文档与代码生成器都「看得见」；
+validator 是黑盒代码，只有执行时才暴露。
+
 `response_model=X` 双职责：出站校验 + **过滤**（多塞的内部字段被剥掉，
 实现细节不漏出契约边界）。
 
