@@ -1,6 +1,7 @@
 # API 层演进计划（分层 → 契约 → 工程化 → 换壳 → 容器化）
 
-状态：方案稿 v1（2026-12-19），待执行
+状态：方案稿 v1（2026-12-19）；**路线 A 已启用 2026-12-24**（阶段 0/4 由
+`alt_strangler_plan.md` 取代，其余阶段不变，详见 §4 注）
 关联：`docs/AI_APPLICATION_ENGINEERING_PLAN.md`（Phase 5 生产化外壳）、`docs/SESSION_STORE_IMPL.md`、
 `docs/DASHBOARD_PLAN.md`、`docs/BLOG_ANALYTICS_PLAN.md`、`docs/EVAL_REDESIGN_PLAN.md`
 
@@ -16,7 +17,7 @@
 | 5 容器化部署 | `phase5_container.md` |
 | 附 SLO 与 runbook | `slo_runbook.md` |
 | 附 K8s 学习支线 | `k8s_learning.md` |
-| 备选 路线 A 绞杀者迁移 | `alt_strangler_plan.md`（未启用，主线仍是阶段 0→5） |
+| 路线 A 绞杀者迁移 | `alt_strangler_plan.md`（**已启用 2026-12-24**，取代阶段 0/4） |
 
 ---
 
@@ -26,6 +27,8 @@
 
 1. **工程目标**：把一个 1381 行的单体文件（19 个手写 handler）演进成**有分层、有契约、
    有可观测、有 CI 与进程守护**的服务；FastAPI 只在最后换壳，不作为起点。
+   （路线 A 启用后此条时点前移：FastAPI 新应用从第一天就在 `server/` 平行生长，
+   理由见 `alt_strangler_plan.md` §1——但「换壳不加新功能、契约先行」的纪律不变。）
 2. **学习目标**：借这条演进路径积累企业级工程实践——ADR 决策文档、CI/CD 流水线、
    容器镜像仓库交付、Prometheus 指标、类型检查、供应链安全、SLO/runbook。
    每个实践都落在现有约束内（单台 2C/3.6G 服务器、单进程），不为学习硬上
@@ -129,6 +132,11 @@
 阶段 2 CI 与进程管理（可与 0/1 并行，越早越好）
 阶段 3 可靠性细节（阶段 0 之后任意时刻）
 ```
+
+> **2026-12-24 起执行路线 A（`alt_strangler_plan.md`）**：阶段 0 与阶段 4 不再单独执行
+> （新 FastAPI 应用在 `server/` 从零生长，第一天就是干净架构；契约前移进
+> `server/schemas.py`，可靠性内建进 ask 路由初版）。阶段 1/2/3/5 的目标与
+> 「不做」清单全部不变，只是落点从 `api_server.py` 换成 `server/`。
 
 | 阶段 | 一句话 | 预计 | 行为变化 |
 |---|---|---|---|
@@ -238,4 +246,4 @@ systemd 又把它当崩溃拉回来，8765 被抢时连报错都没有。所以�
 
 | 日期 | 阶段 | 提交 | 结果 |
 |---|---|---|---|
-| — | — | — | 待执行 |
+| 2026-12-24 | 路线 A 启用 | 本提交 | `server/` 沙箱骨架（B0）跑通真 RAG 链路；批次与收口标准见 `alt_strangler_plan.md` §7 |

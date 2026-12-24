@@ -1,7 +1,7 @@
 # 备选路线 A · 绞杀者模式迁移（Strangler Fig）
 
-状态：备选方案 v1（2026-12-24），**未启用**。主线仍是阶段 0→5（`README.md`）；
-启用本路线则阶段 0 与阶段 4 被本文取代，阶段 2/3/5 基本不变。
+状态：**已启用 2026-12-24**（边学边迁，AI 辅助查漏补缺；收口标准见 §7）。
+主线阶段 0 与阶段 4 由本文取代，阶段 2/3/5 与总纲其余部分不变。
 来源：`server/main.py` 起手练习引出的分叉讨论；记录于此，供拍板时对照。
 
 ---
@@ -78,11 +78,32 @@ tests/                      # 逐步迁 httpx + ASGITransport；新增新旧实�
 （单体优先，monolith-first）；接缝保持干净，将来有真实扩展理由时切割点就在
 `ask` / `ask_stream` 两个函数签名上。
 
-## 6. 启用条件
+## 6. 启用条件（2026-12-24 核对）
 
-满足以下全部才从主线切到本路线：
+- [x] 已决定弃用阶段 0（不再拆 aiohttp）；
+- [ ] `pyproject.toml` 已建好（setuptools、src 布局），**待提交**；两端
+  `pip install -e .` 尚未做（服务器侧切换前完成）；
+- [x] `server/` 沙箱已起步（`schemas.py` 契约 + `ask.py` 薄 handler 已通真链路），
+  正式迁入 `src/server/` 待第一批路由稳定后进行；
+- [x] 本文件状态行已改、总纲分册表已同步。
 
-- [ ] 已决定弃用阶段 0（不再拆 aiohttp）；
-- [ ] `pyproject.toml` 已提交、`pip install -e .` 两端生效（服务器也要装一次）；
-- [ ] `server/` 从练习沙箱转正（迁入 `src/server/`）；
-- [ ] 本文件状态行改为「已启用 YYYY-MM-DD」，并在 `README.md` §9 执行记录记一行。
+## 7. 执行方式与收口（边学边迁）
+
+节奏：一次一批路由，每批 = 写代码 + 契约对比 + 全量 pytest 绿，AI 辅助查漏补缺；
+不许带病进入下一批。**任何时刻全量 pytest 必须能跑且绿**（当前基线
+585 passed / 24 skipped / 1 xfailed，只增不减）——这是「CI 全过」的本地形态，
+阶段 2 的 CI 落地后同一标准进流水线。
+
+| 批次 | 内容 | 状态 |
+|---|---|---|
+| B0 | 沙箱骨架：`server/{schemas,ask,main}.py`、包结构、`python -m server.main` 可跑 | 已完成 2026-12-24 |
+| B1 | 错误处理：`RequestValidationError` → 400 统一体、业务异常注册、request_id | 进行中 |
+| B2 | 只读路由：status / quota / stats / dashboard/* + 一致性对比 | 待做 |
+| B3 | sessions/*、feedback/*（写库、软删语义） | 待做 |
+| B4 | ask 完整版（限速/额度/占位/退款/观测，对照 `handle_ask` 十职责归位） | 待做 |
+| B5 | ask/stream（SSE：首字节/心跳/断连/partial，对照检查表逐条） | 待做 |
+| B6 | 全量 parity + 冒烟 → 切流 → 稳定一周 → 删 `api_server.py`（先打 tag） | 待做 |
+
+每完成一批：更新本表状态列 + `README.md` §9 执行记录记一行 + commit。
+学习过程中的概念笔记进 `docs/learning/`（语法进 `fastapi_notes.md`，
+架构决策进 `architecture_notes.md`）。
