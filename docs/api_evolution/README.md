@@ -16,6 +16,7 @@
 | 5 容器化部署 | `phase5_container.md` |
 | 附 SLO 与 runbook | `slo_runbook.md` |
 | 附 K8s 学习支线 | `k8s_learning.md` |
+| 备选 路线 A 绞杀者迁移 | `alt_strangler_plan.md`（未启用，主线仍是阶段 0→5） |
 
 ---
 
