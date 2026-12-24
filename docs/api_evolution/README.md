@@ -15,6 +15,7 @@
 | 4 FastAPI 迁移 | `phase4_fastapi_migration.md` |
 | 5 容器化部署 | `phase5_container.md` |
 | 附 SLO 与 runbook | `slo_runbook.md` |
+| 附 K8s 学习支线 | `k8s_learning.md` |
 
 ---
 
@@ -33,7 +34,9 @@
 
 - **不做多进程 / 多 worker / gunicorn**：每个 worker 各自加载一遍 FAISS 与 embedding 模型，
   3.6G 内存装不下第二份；瓶颈是内存不是 CPU。
-- 不引入 Postgres、K8s、OpenTelemetry（单服务里分布式追踪收益太小）。
+- 不引入 Postgres、OpenTelemetry（单服务里分布式追踪收益太小）。
+  **生产不引入 K8s**（2C/3.6G 单机，控制面会把服务挤死；且应用有状态、单副本，
+  编排无收益），K8s 学习走独立支线 `k8s_learning.md`（Mac 本地 kind，不进生产路径）。
   **指标暴露走 Prometheus `/metrics`**（轻量、单进程，见阶段 1），Grafana 暂不自建，
   后续接 Grafana Cloud 免费档做面板经验。
 - **部署形态走单容器 Docker**（阶段 5）：镜像由 CI 构建推 GHCR，服务器只做 pull。
