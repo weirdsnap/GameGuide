@@ -15,13 +15,45 @@
 **磁盘上的文件**（`data/quota.json`，全局只有这一份状态）：
 
 ```json
-{"date": "2026-12-25", "count": 37}
+{
+  "date": "2026-12-25", 
+  "count": 37
+}
 ```
 
-**只读查询**：`GET /api/quota` → handler 直接返回 `quota.status()`：
+**只读查询**：`GET /api/quota` → handler 直接返回 `quota.status()`（整个响应体
+就是它，字段是平的）：
 
 ```json
-{"date": "2026-12-25", "used": 37, "limit": 100, "remaining": 63}
+{
+  "date": "2026-12-25",
+  "used": 37, 
+  "limit": 100, 
+  "remaining": 63
+}
+```
+
+**同一份状态，多处嵌套**：`{date, used, limit, remaining}` 永远只由
+`DailyQuota.status()` 一个函数产生；其他端点把它作为**子对象**塞进各自响应，
+字段不变，只是嵌套在哪一层不同：
+
+| 端点 | 位置 | 响应里额度的形态 |
+|---|---|---|
+| `GET /api/quota` | `api_server.py:752` | 整个响应体就是 status() |
+| `GET /api/status`（健康检查） | `api_server.py:1032` | 嵌在 `quota` 键下，平级是 `status/version/uptime` |
+| `POST /api/ask` 成功响应 | `api_server.py:816` | 嵌在 `quota` 键下，平级是 `answer/elapsed/turn_id` |
+| `GET /api/dashboard/summary` | `api_server.py:1112` | 嵌在 `quota` 键下，平级是 `summary/daily/budget` |
+| SSE `done` / `error` 事件 | `api_server.py:979` | 事件 JSON 里的 `quota` 键 |
+
+`GET /api/status` 实际长这样（`quota` 子对象与 `/api/quota` 的响应完全同构）：
+
+```json
+{
+  "status": "ok",
+  "version": "v0.9.2-14-g4bd39b2",
+  "uptime": 3602.4,
+  "quota": {"date": "2026-12-25", "used": 37, "limit": 100, "remaining": 63}
+}
 ```
 
 **正常问答**：`POST /api/ask` 先 `quota.consume()` 扣一次，回答成功后把最新
