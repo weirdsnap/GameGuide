@@ -246,4 +246,5 @@ systemd 又把它当崩溃拉回来，8765 被抢时连报错都没有。所以�
 
 | 日期 | 阶段 | 提交 | 结果 |
 |---|---|---|---|
-| 2026-12-24 | 路线 A 启用 | 本提交 | `server/` 沙箱骨架（B0）跑通真 RAG 链路；批次与收口标准见 `alt_strangler_plan.md` §7 |
+| 2026-12-24 | 路线 A 启用 | 8c94389 | `server/` 沙箱骨架（B0）跑通真 RAG 链路；批次与收口标准见 `alt_strangler_plan.md` §7 |
+| 2026-12-25 | 路线 A · B1 | 本提交 | 错误处理三通道落地：`server/errors.py`（RequestValidationError→400、StarletteHTTPException 透传、AppError 家族），三条 curl 验证通过 |

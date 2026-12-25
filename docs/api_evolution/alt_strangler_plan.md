@@ -97,7 +97,7 @@ tests/                      # 逐步迁 httpx + ASGITransport；新增新旧实�
 | 批次 | 内容 | 状态 |
 |---|---|---|
 | B0 | 沙箱骨架：`server/{schemas,ask,main}.py`、包结构、`python -m server.main` 可跑 | 已完成 2026-12-24 |
-| B1 | 错误处理：`RequestValidationError` → 400 统一体、业务异常注册、request_id | 进行中 |
+| B1 | 错误处理：`RequestValidationError` → 400 统一体、业务异常注册、request_id | 已完成 2026-12-25（三条通道 curl 验证通过；request_id 待中间件批次接入） |
 | B2 | 只读路由：status / quota / stats / dashboard/* + 一致性对比 | 待做 |
 | B3 | sessions/*、feedback/*（写库、软删语义） | 待做 |
 | B4 | ask 完整版（限速/额度/占位/退款/观测，对照 `handle_ask` 十职责归位） | 待做 |

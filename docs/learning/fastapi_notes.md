@@ -190,7 +190,60 @@ SQL 数据库（有自己的 SQLite 层）、静态文件/模板、WebSockets、
 标准做法：中间件生成 id → 写 `request.state`（handler 用）→ 写响应头
 （客户端/日志对账用），handler 零感知。
 
-## 9. 概念速查
+## 9. 错误处理：三条通道收敛成一种形状
+
+**目标**：无论错误从哪来，客户端只见 `ErrorOut`（`{"error", "code", "request_id"}`）。
+handler 里只写成功路径，错误用 `raise`，形状在 `errors.py` 一处统一产出。
+
+**三条通道**（`server/errors.py`，2026-12-25 B1 落地）：
+
+| 通道 | 来源 | 处理器职责 |
+|---|---|---|
+| `RequestValidationError` | pydantic 校验失败（框架默认 422） | 翻译 422→**400**（旧契约），从 `exc.errors()[0]` 的 `loc`/`msg` 拼 `error` |
+| `starlette.exceptions.HTTPException` | 业务代码 raise + 框架自带 404/405 | 状态码原样透传，`code = f"http_{status}"` |
+| `AppError`（业务异常基类） | 业务错误（额度/限速/…） | 读异常自带 `status_code`/`code`/`error` |
+
+**机制**：
+
+- 注册：`app.add_exception_handler(异常类型, handler)`（装饰器形式
+  `@app.exception_handler(类型)` 等价；注意 `exception_handler()` 只收类型一个参数）。
+- handler 签名 `(request: Request, exc: 异常类型) -> Response`；**必须返回
+  `JSONResponse`**（异常通道不走 `response_model` 流水线，`content=` 收
+  `model_dump()` 后的原生 dict——`json.dumps` 不认识 pydantic 对象）。
+- 查找走 **MRO**（异常继承链从具体到笼统，就近命中）：注册父类
+  `starlette.HTTPException` 可同时接住它自己和子类 `fastapi.HTTPException`
+  （业务代码 raise 的是子类，框架 404 抛的是父类——注册子类会漏掉 404）；
+  同理给 `AppError` 注册一个 handler，全家族子类自动覆盖。
+- **没人注册的异常** → 外层 `ServerErrorMiddleware` → 裸文本 500（形状失控），
+  所以处理器自身必须极简（曾踩坑：`code` 塞 int 触发 ValidationError → 500）。
+
+**`AppError` 家族设计**（处理器一个、异常一族）：
+
+```python
+class AppError(Exception):
+    status_code: int = 500          # 类属性：状态码
+    code: str = "internal_error"    # 类属性：机器读的稳定标识
+    def __init__(self, error: str): # 实例属性：人读的消息
+        self.error = error
+        super().__init__(error)
+```
+
+子类只需声明两个类属性（`class QuotaExceeded(AppError): status_code=429; code=...`）。
+**子类的特殊差异做成数据不做分支**：如 `RateLimited` 多带 `retry_after`，通用
+handler 里 `getattr(exc, "retry_after", None)` 有就带上；只有响应形状根本不同
+时才给子类注册专属 handler（MRO 就近命中，自动优先于家族 handler）。
+
+**`code` 取值规则**：框架级错误含义 = 状态码本身 → `http_<status>` 机械映射；
+业务错误含义 > 状态码（429 可能是额度也可能是限速）→ 语义码
+（`quota_exceeded` / `rate_limited`），新增 code 在 `errors.py` 集中登记。
+字段命名（`error`=消息 / `code`=标识）是设计债，见
+`architecture_notes.md` §5（契约锁死，将来 v2 考虑 RFC 9457）。
+
+**验证方式**：三条 curl——空白问题（400 统一体）、乱路径（404 统一体）、
+桩触发 `QuotaExceeded`（429 统一体）。**改完必须重启进程验证**
+（uvicorn 无 `--reload` 时跑的是旧代码，磁盘对 ≠ 行为对）。
+
+## 10. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
