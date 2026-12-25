@@ -245,34 +245,65 @@ handler 里 `getattr(exc, "retry_after", None)` 有就带上；只有响应形�
 
 ## 10. Lifespan：应用的装配与拆解
 
-**是什么**：FastAPI 的启动/关停钩子，一个 `asynccontextmanager` 挂给
+**是什么**：FastAPI 的启动/关停钩子，一个 `asynccontextmanager`（从
+`contextlib` import，别用 `fastapi.concurrency` 的内部垫片）挂给
 `FastAPI(lifespan=...)`。`yield` 之前 = 启动（接请求前），`yield` 之后 =
 关停（SIGTERM 后、进程退出前）。底层是 ASGI 的 lifespan 协议：uvicorn 等
 启动阶段跑完才监听端口，退出时先停接新请求再跑清理。
 （对应 aiohttp 的 `on_startup` / `on_cleanup`；旧的 `@app.on_event` 已废弃。）
 
-**官配用途：`app.state` 的装配点**（消灭「import 即创建」）：
+**放哪：跟着组合根走，分两档**。
 
-```python
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    app.state.config = load_config()              # 顺序显式：config → quota → ...
-    app.state.quota = DailyQuota(path=..., limit=app.state.config.daily_quota_limit)
-    app.state.start_time = time.time()
-    yield                                          # 服务在此之间运行
-    # 清理：取消后台任务、关闭连接、状态落盘
+- 沙箱/小应用：就放 `main.py`，挨着 `FastAPI(lifespan=lifespan)`——
+  装配了什么一眼可见。
+- 要写 handler 测试 / app 长大：搬 `server/app.py` 并包 **`create_app()`
+  工厂**，`main.py` 退成薄入口（`app = create_app()` + `uvicorn.run`）。
+  工厂的必要性：测试每个用例要一个干净 app 实例（自己的 quota、tmp 目录），
+  模块级 `app = FastAPI(...)` 是全局单例，用例间互相污染。阶段 0 方案的
+  `gg_api/app.py: create_app()` 是同一个收敛点。
+
+**本项目装配清单**（对照 `api_server.py`，顺序即依赖图）：
+
+```
+① config        load_config()                    一切配置的源头，最前
+② quota         DailyQuota(path, limit)          依赖 ①
+③ rate_limiter  RateLimiter(...)                 单 IP 限速
+④ app_version   app_version(root, config.get("version"))
+⑤ start_time    time.time()                      uptime 的基准
+⑥ session store init_session_store(...)          SQLite 会话库
+⑦ 后台任务      create_task(cleanup_loop / metrics_loop)
 ```
 
-- **fail fast**：装配任一步失败 → 服务起不来，配置错误暴露在部署时刻而非
-  首个请求时；这也是 `/readyz` 就绪探针成立的前提（活着 = 装配全通过）。
+每个 `app.state.X` 在 `deps.py` 有一个对应的 `get_X` 叶子函数递出去——
+**装配表和依赖表一一对应**（见 §13）。
+
+**关闭阶段与 api.sh 优雅退出是同一根链条**：
+
+```
+api.sh 发 SIGTERM → uvicorn 停止接新请求 → 等在途请求跑完
+→ 跑 lifespan yield 之后的清理 → 进程退出
+```
+
+`api.sh` 的 `wait_exit` 轮询（等在途 SSE 跑完再 kill -9）等的就是这条链。
+清理阶段该做的：取消后台任务并 **await 它真正结束**（光 cancel 不等，
+任务可能写到一半被进程带走）、状态落盘、关连接。清理要**容忍启动只跑了
+一半**（装配中途抛异常时后面的资源不存在，getattr/try 防御）。
+
+**启动阶段的两条性质**：
+
+- **fail fast**：装配任一步抛异常 → uvicorn 不开始监听。配置错了宁可
+  起不来；也是 `/readyz` 探针成立的前提（活着 = 装配全通过）。
+- **启动别做无限等待**：重活（向量库预热）要么带超时要么挪后台 task，
+  装配卡着部署健康检查会判失败。
 - **重资源预热**：向量库 lru_cache 惰性加载会让首个请求白等，可在 lifespan
   主动触发，把冷启动挪到部署时刻。
-- **后台任务起停**：`yield` 前 `create_task`（如旧代码的 `cleanup_loop`），
-  `yield` 后取消并 await，任务生命周期与应用对齐；优雅退出逻辑也落在这里。
 
-**注意点**：`yield` 恰好一次；清理要容忍「启动只跑了一半」（getattr/try）；
-启动别做无限等待（重活带超时）；测试用 httpx `ASGITransport` +
-`LifespanManager` 驱动，装配正确性本身可测。
+**测试**：工厂化之后 `httpx.AsyncClient(transport=ASGITransport(
+app=create_app()))` + `LifespanManager` 驱动 lifespan；换依赖用
+`app.dependency_overrides[get_quota] = ...`——现在 `conftest.py` 那套
+monkeypatch 目录隔离，届时变成工厂参数或 override，用例间天然隔离。
+
+**注意点**：`yield` 恰好一次。
 
 ## 11. 响应模型照契约建模的三个判断（StatusOut 实例）
 
