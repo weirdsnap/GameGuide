@@ -393,6 +393,69 @@ def get_ctx(request: Request,
 Depends 负责「递」；叶子依赖不去 app.state 捞，就没有第二处知道
 app.state 的存在，以后改装配方式只动叶子函数。
 
+### 实例：/api/status 的过渡形态 vs 最终形态
+
+过渡形态（迁移中途可接受）：handler 声明 `request: Request`，自己掏
+`app.state`——FastAPI 见到 `Request` 标注会直接注入请求对象
+（§2 注入表的隐藏一行：`Request`/`Response`/`WebSocket` 是框架对象，
+不是请求数据）。
+
+```python
+# 过渡：handler 自己知道 app.state
+async def handle_status(request: Request) -> StatusOut:
+    state = request.app.state
+    return StatusOut(status="ok", version=state.version,
+                     uptime=round(time.time() - state.start_time, 1),
+                     quota=QuotaOut(**state.quota.status()))
+```
+
+最终形态：handler 完全不碰 `app.state`，签名即**完整依赖清单**——
+读者不进函数体就知道它需要额度、版本号、启动时间：
+
+```python
+# deps.py：补齐三个叶子
+def get_app_version(request: Request) -> str: return request.app.state.version
+def get_start_time(request: Request) -> float: return request.app.state.start_time
+
+# routers/status.py
+async def handle_status(
+    quota: DailyQuota = Depends(get_quota),
+    version: str = Depends(get_app_version),
+    start_time: float = Depends(get_start_time),
+) -> StatusOut:
+    return StatusOut(status="ok", version=version,
+                     uptime=round(time.time() - start_time, 1),
+                     quota=QuotaOut(**quota.status()))
+```
+
+两种形态的能力对比（deps 的价值一目了然）：
+
+| | handler 里掏 `request.app.state` | `Depends(get_X)` |
+|---|---|---|
+| 知道 `app.state` 的地方 | 每个 handler 各知道一次 | 只有 deps.py |
+| 测试换依赖 | 得构造整个 app.state | `dependency_overrides[get_quota] = lambda: fake` 一行 |
+| handler 签名 | 看不出它要什么 | 依赖清单写在签名上 |
+| 装配方式变了（如 quota 换 Redis） | 改所有 handler | 只改 `get_quota` 一行 |
+
+**验收标准**：迁移收尾时全仓库搜 `app.state`，命中应只在
+`deps.py`（取）和 `main.py`/`app.py`（装）里。
+
+附构造惯用法：`QuotaOut(**quota.status())`——status() 的 dict 键与模型字段
+一一对应，`**` 解包直接当关键字参数；等价写法 `QuotaOut.model_validate(...)`，
+pydantic 默认忽略多余键。
+
+### 迁移清洁度清单（沙箱复盘，2026-12-25）
+
+- 建了新模型记得回头换旧字段：`QuotaOut` 建成后 `AskOut.quota: dict` 要换成它，
+  schema 单一来源才闭环；
+- 临时持久化路径（`project_root / "./quota_file"`）注意别落在未 gitignore 的
+  位置，否则 `git status` 长期挂着一个运行产物文件——线上 `data/quota.json`
+  已被忽略，沙箱指到 `data/` 或 `/tmp`；
+- `git describe --dirty` 的 `-dirty` 后缀 = 工作区有未提交改动，可用来直观
+  验证「代码还没提交」；
+- 搬文件后清理未使用的 import 和抄来的注释（如 status.py 里的
+  「一组装ask相关的路由」）。
+
 ## 14. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
