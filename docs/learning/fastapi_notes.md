@@ -168,7 +168,29 @@ SQL 数据库（有自己的 SQLite 层）、静态文件/模板、WebSockets、
 包在任何启动方式、任何 cwd 下都是同一个包——项目从 sys.path hack 走到
 打包就是为了消掉「启动方式决定 import 成败」的脆弱性。
 
-## 8. 概念速查
+## 8. 自定义响应头
+
+**是什么**：HTTP 响应里状态行之后、body 之前的键值对（元信息）。FastAPI 里
+声明一个 `response: Response` 入参，框架把「即将发出的响应对象」递给你，
+往 `response.headers["X-..."] = ...` 写即可，返回值照常是 body。
+`X-` 开头是「非标准头」的命名惯例。
+
+**企业典型用途**：
+
+| 用途 | 例子 | 本项目对应 |
+|---|---|---|
+| 链路追踪 | `X-Request-ID` | 统一错误体里的 `request_id`——同一 id 进 body、日志、响应头，三处对账 |
+| 限速/额度余量 | `X-RateLimit-Remaining` | GitHub 等企业 API 惯例；我们现在塞在 body 的 `quota` 字段 |
+| 缓存策略 | `Cache-Control: no-store` | SSE 接口防中间层缓存 |
+| 废弃警告 | `Deprecation` / `Sunset` | 旧接口下线前提醒调用方 |
+| 分页 | `Link: <...>; rel="next"` | dashboard turns 游标分页 |
+
+**落地方式的选择**：单个 handler 用 `response: Response` 入参；**所有响应都要带**
+的头（如 `X-Request-ID`）放中间件里统一写——这是 B1 之后 request_id 中间件的
+标准做法：中间件生成 id → 写 `request.state`（handler 用）→ 写响应头
+（客户端/日志对账用），handler 零感知。
+
+## 9. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
