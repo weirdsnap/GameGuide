@@ -243,7 +243,38 @@ handler 里 `getattr(exc, "retry_after", None)` 有就带上；只有响应形�
 桩触发 `QuotaExceeded`（429 统一体）。**改完必须重启进程验证**
 （uvicorn 无 `--reload` 时跑的是旧代码，磁盘对 ≠ 行为对）。
 
-## 10. 概念速查
+## 10. Lifespan：应用的装配与拆解
+
+**是什么**：FastAPI 的启动/关停钩子，一个 `asynccontextmanager` 挂给
+`FastAPI(lifespan=...)`。`yield` 之前 = 启动（接请求前），`yield` 之后 =
+关停（SIGTERM 后、进程退出前）。底层是 ASGI 的 lifespan 协议：uvicorn 等
+启动阶段跑完才监听端口，退出时先停接新请求再跑清理。
+（对应 aiohttp 的 `on_startup` / `on_cleanup`；旧的 `@app.on_event` 已废弃。）
+
+**官配用途：`app.state` 的装配点**（消灭「import 即创建」）：
+
+```python
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.config = load_config()              # 顺序显式：config → quota → ...
+    app.state.quota = DailyQuota(path=..., limit=app.state.config.daily_quota_limit)
+    app.state.start_time = time.time()
+    yield                                          # 服务在此之间运行
+    # 清理：取消后台任务、关闭连接、状态落盘
+```
+
+- **fail fast**：装配任一步失败 → 服务起不来，配置错误暴露在部署时刻而非
+  首个请求时；这也是 `/readyz` 就绪探针成立的前提（活着 = 装配全通过）。
+- **重资源预热**：向量库 lru_cache 惰性加载会让首个请求白等，可在 lifespan
+  主动触发，把冷启动挪到部署时刻。
+- **后台任务起停**：`yield` 前 `create_task`（如旧代码的 `cleanup_loop`），
+  `yield` 后取消并 await，任务生命周期与应用对齐；优雅退出逻辑也落在这里。
+
+**注意点**：`yield` 恰好一次；清理要容忍「启动只跑了一半」（getattr/try）；
+启动别做无限等待（重活带超时）；测试用 httpx `ASGITransport` +
+`LifespanManager` 驱动，装配正确性本身可测。
+
+## 11. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
