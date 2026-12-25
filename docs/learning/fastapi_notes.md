@@ -245,6 +245,15 @@ handler 里 `getattr(exc, "retry_after", None)` 有就带上；只有响应形�
 
 ## 10. Lifespan：应用的装配与拆解
 
+```mermaid
+timeline
+    title lifespan 时间线：一个进程的一生
+    启动阶段 yield 之前 : load_config : DailyQuota / 限速器 : app_version / start_time : create_task 后台任务
+    yield : 监听端口 : 接收并处理请求
+    关闭阶段 yield 之后 : 停止接新请求 : 等在途请求结束 : cancel 并 await 后台任务 : 落盘/关连接
+```
+
+
 **是什么**：FastAPI 的启动/关停钩子，一个 `asynccontextmanager`（从
 `contextlib` import，别用 `fastapi.concurrency` 的内部垫片）挂给
 `FastAPI(lifespan=...)`。`yield` 之前 = 启动（接请求前），`yield` 之后 =
@@ -443,6 +452,87 @@ async def handle_status(
 附构造惯用法：`QuotaOut(**quota.status())`——status() 的 dict 键与模型字段
 一一对应，`**` 解包直接当关键字参数；等价写法 `QuotaOut.model_validate(...)`，
 pydantic 默认忽略多余键。
+
+### 图示：关系与依赖注入的变化
+
+**① 用 Depends 之前：模块全局耦合（旧 aiohttp 形态）**
+
+handler 直接够到模块全局，测试只能改模块属性本身——谁 import 了这个全局、
+谁改了这个全局，全靠记。
+
+```mermaid
+flowchart LR
+    G["api_server 模块全局 quota"] -->|"直接引用"| H1["handle_ask"]
+    G -->|"直接引用"| H2["handle_status"]
+    G -->|"直接引用"| H3["handle_quota"]
+    T["测试 monkeypatch"] -.->|"强行改写全局变量"| G
+```
+
+**② 用 Depends 之后：装与取分离，数据沿链流动**
+
+不再有人 import 全局。`app.state` 只有两头碰：lifespan 往里装，deps.py
+往里取。中间全靠参数与 `Depends` 传递，测试从「改全局」换成「换函数」。
+
+```mermaid
+flowchart LR
+    subgraph L["组合根（main.py / lifespan）"]
+        LS["load_config"] --> Q["new DailyQuota"]
+        LS --> V["app_version / start_time"]
+    end
+    subgraph S["app.state（属性袋）"]
+        SQ["app.state.quota"]
+        SV["app.state.version"]
+        SS["app.state.start_time"]
+    end
+    subgraph D["deps.py（唯一取用层）"]
+        GQ["get_quota()"]
+        GV["get_version()"]
+        GS["get_start_time()"]
+    end
+    subgraph R["routers/（纯业务）"]
+        H["handle_status(quota, version, start_time)"]
+    end
+    Q --> SQ
+    V --> SV
+    V --> SS
+    SQ --> GQ
+    SV --> GV
+    SS --> GS
+    GQ -->|"Depends 注入"| H
+    GV -->|"Depends 注入"| H
+    GS -->|"Depends 注入"| H
+    T["测试 dependency_overrides"] -.->|"替换叶子函数"| GQ
+```
+
+**③ 子依赖与缓存：FastAPI 解一棵树**
+
+组合依赖（如 `get_ctx`）再依赖叶子依赖时，FastAPI 按图求解；同一请求内
+被依赖多次也只跑一次，并且某分支抛异常时 handler 根本不执行。
+
+```mermaid
+flowchart TD
+    H["handle_ask"] --> C["Depends(get_ctx)"]
+    H --> B["body: AskIn（请求体）"]
+    C --> GQ["Depends(get_quota)"]
+    C --> IP["Depends(get_client_ip)"]
+    C --> RL{"限速检查通过？"}
+    RL -->|"否 → raise RateLimited"| E["errors.py 统一 429"]
+    RL -->|"是"| OK["返回 RequestContext"]
+    GQ --> S1["request.app.state.quota"]
+    IP --> S2["request.client.host / XFF"]
+```
+
+**④ 文件与 import 方向：单向无环**
+
+```mermaid
+flowchart LR
+    M["main.py（装）"] --> R["routers/（用）"]
+    R --> D["deps.py（递）"]
+    D --> SV["services/（实现）"]
+    R --> SC["schemas.py（契约）"]
+    R --> ER["errors.py（异常）"]
+    D --> ER
+```
 
 ### 迁移清洁度清单（沙箱复盘，2026-12-25）
 
