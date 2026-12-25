@@ -85,3 +85,21 @@ server 层的活，住在 `rag_agent` 包里——分层原则下迟早要归位
 
 两个「框架默认 vs 既有承诺，承诺赢」的实例：校验失败 422 → 必须翻译成 400；
 `_int_query` 对非法值的静默回退 vs `Query(int)` 的报错——迁移时逐条拍板。
+
+## 5. 设计债：错误体字段命名（error / code 语义模糊）
+
+**问题**：统一错误体 `{"error", "code", "request_id"}` 中，`error` 是
+人读消息、`code` 是机器标识，名字本身看不出分工（2026-12-25 用户在
+B1 实现中提出）。
+
+**为什么不动**：`error` 字段名是线上契约——旧 aiohttp 接口返回
+`{"error": ...}`，博客前端把它当一条回答直接渲染；改名 = 破坏契约，
+违反绞杀者路线「只增不改」纪律。
+
+**过渡措施**：字段语义写进 `Field(description=...)`（进 /docs）；
+`code` 取值在 `errors.py` 集中登记（`http_<status>` 族 + 业务语义码）。
+
+**将来选项**（若开 v2 契约，允许破坏性变更）：对齐业界惯例
+`code + message`（Stripe 式），或直接采用 **RFC 9457 Problem Details**
+（`type/title/status/detail/instance`，`application/problem+json`）——
+IETF 的错误契约标准，企业 API 的参照系。
