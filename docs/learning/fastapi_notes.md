@@ -322,7 +322,47 @@ import 进来」的名字（游离变量），每个只有三条路：
 |---|---|---|
 | 例子 | `DailyQuota`（有锁有状态）、`start_time`、`app_version`（避免 import 时跑 subprocess + 测试可盖） | 文案模板、路由前缀这类永不替换、无获取成本的值 |
 
-## 13. 概念速查
+## 13. Depends 与 deps.py：框架级的依赖注入
+
+§12 讲的是函数级 DI（参数化）；FastAPI 还有框架级的一套：`Depends`。
+
+**`request.app`：应用实例是随请求流过来的数据，不是 import 来的**。
+ASGI 的 `scope` 字典里 Starlette 塞了 `scope["app"]`，`request.app` 只是
+快捷方式。所以 `request.app.state.quota` 这条链路（lifespan 造 → app.state
+存 → request 带着 app → handler 取）每一环都是参数/属性传递，没有一环靠
+「import 某模块的全局」——耦合从模块引用关系变成数据流。这正是旧 aiohttp
+代码里 `monkeypatch.setattr(api_server, "quota", ...)` 那套可以被
+`app.dependency_overrides` 取代的原因。（Flask 的 `current_app` 同思想。）
+
+**`deps.py`：FastAPI 与 services 之间的翻译官**。依赖函数集中放
+`server/deps.py`（社区惯例，与 schemas/errors 平级），import 方向
+`main → routers → deps → services` 单向无环。它是唯一「既懂 Request 又懂
+DailyQuota」的层；也因为 `app.state` 是动态属性袋、IDE 跳转到这里就断，
+deps.py 同时充当**依赖关系的登记处**（查「谁在用 quota」= 搜 `get_quota`）。
+
+**两层依赖**：
+
+```python
+# 叶子：一件事一个函数，是 lifespan(app.state) 与 Depends 之间的桥
+def get_quota(request: Request) -> DailyQuota:
+    return request.app.state.quota
+
+# 组合：Depends 套 Depends（子依赖），FastAPI 解树且同请求内缓存——
+# 多处依赖 get_quota 也只跑一次
+def get_ctx(request: Request,
+            quota: DailyQuota = Depends(get_quota),
+            ip: str = Depends(get_client_ip)) -> RequestContext: ...
+```
+
+买的东西：测试可换（`dependency_overrides`，不用 monkeypatch 模块全局）、
+签名即文档、19 个端点复用。闸门逻辑（限速 check 不过 `raise RateLimited`）
+放依赖层，错误直接进 §9 的错误通道，handler 只剩成功路径。
+
+**lifespan 与 Depends 是上下游不是二选一**：lifespan 负责「造」，
+Depends 负责「递」；叶子依赖不去 app.state 捞，就没有第二处知道
+app.state 的存在，以后改装配方式只动叶子函数。
+
+## 14. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
