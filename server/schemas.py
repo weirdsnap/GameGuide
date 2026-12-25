@@ -3,7 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-class ErrorResponse(BaseModel):
+class ErrorOut(BaseModel):
+    """错误响应类，统一错误返回字段格式"""
     error: str
     code: str
     request_id: str | None = None
@@ -36,7 +37,7 @@ class ChatMessage(BaseModel):
         }
     }
 
-class AskRequest(BaseModel):
+class AskIn(BaseModel):
     """用户提问请求"""
     question: str = Field(max_length=1000, description="user question")
     history: list[ChatMessage] | None = None
@@ -53,7 +54,7 @@ class AskRequest(BaseModel):
             # FastAPI 再把它翻译成统一格式的错误响应
         return v
 
-class AskResponse(BaseModel):
+class AskOut(BaseModel):
     """用户提问响应"""
     answer: str
     elapsed: float # round(elapsed, 1)

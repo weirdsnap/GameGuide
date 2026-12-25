@@ -5,9 +5,10 @@ from fastapi import FastAPI
 load_dotenv()
 
 from .ask import router as ask_router
-
+from .errors import register_exception_handlers
 
 app = FastAPI()
+register_exception_handlers(app)
 
 @app.get("/")
 async def root():
