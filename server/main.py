@@ -1,13 +1,40 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+import time
+
 from dotenv import load_dotenv
-import uvicorn
 from fastapi import FastAPI
+import uvicorn
+
+from .services.quota import DailyQuota
+from .services.version import app_version
+
 
 load_dotenv()
 
-from .ask import router as ask_router
+from .routers.ask import router as ask_router
+from .routers.status import router as status_router
 from .errors import register_exception_handlers
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # ===== 启动阶段：yield 之前的代码 =====
+
+    project_root = Path(__file__).resolve().parents[1]
+    
+    quota = DailyQuota(
+        project_root / "./quota_file",  # TODO： project_root / config["quota_file"],
+        limit=100  # TODO： config["daily_quota"]
+    )
+    app.state.quota = quota
+    app.state.start_time = time.time()
+    app.state.version = app_version(project_root, "dev")  # TODO：config.get("version")
+
+    yield  # 应用在此处开始接收请求
+    # ===== 关闭阶段：yield 之后的代码 =====
+    
+
+app = FastAPI(lifespan=lifespan)
 register_exception_handlers(app)
 
 @app.get("/")
@@ -15,6 +42,7 @@ async def root():
     return {"message": "Hello World"}
 
 app.include_router(ask_router)   # 把 ask.py 里那组路由挂进应用
+app.include_router(status_router)   # 把 status.py 里那组路由挂进应用
 
 # @router.post("/api/ask", response_model=AskResponse)
 # async def handle_ask(

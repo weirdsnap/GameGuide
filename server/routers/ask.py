@@ -4,8 +4,8 @@ import time
 from fastapi import APIRouter, HTTPException
 
 from rag_agent.multi_agent import ask
-from .errors import QuotaExceeded
-from .schemas import AskIn, AskOut, ErrorOut
+from ..errors import QuotaExceeded
+from ..schemas import AskIn, AskOut, ErrorOut
 
 router = APIRouter()          # 一组装ask相关的路由，一组api都可以挂到一个router上
 

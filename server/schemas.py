@@ -39,7 +39,7 @@ class ChatMessage(BaseModel):
 
 class AskIn(BaseModel):
     """用户提问请求"""
-    question: str = Field(max_length=1000, description="user question")
+    question: str = Field(max_length=2000, description="user question")
     history: list[ChatMessage] | None = None
     session_id: str | None = None
     client_id: str | None = None
@@ -62,3 +62,18 @@ class AskOut(BaseModel):
     turn_id: str | None = None
     session_id: str | None = None
     client_id: str | None = None
+
+
+class QuotaOut(BaseModel):
+    """全局每日额度状态（DailyQuota.status() 的形状，各端点复用）"""
+    date: str
+    used: int
+    limit: int
+    remaining: int
+
+class StatusOut(BaseModel):
+    """状态响应"""
+    status: str
+    version: str
+    uptime: float
+    quota: QuotaOut
