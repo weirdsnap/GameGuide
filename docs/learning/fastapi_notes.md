@@ -274,7 +274,55 @@ async def lifespan(app: FastAPI):
 启动别做无限等待（重活带超时）；测试用 httpx `ASGITransport` +
 `LifespanManager` 驱动，装配正确性本身可测。
 
-## 11. 概念速查
+## 11. 响应模型照契约建模的三个判断（StatusOut 实例）
+
+以 `GET /api/status`（`api_server.py:1032`）建模为例，三个反复用到的判断：
+
+1. **嵌套对象就建嵌套模型，别用 `str`/`dict` 糊**。旧响应里
+   `quota` 是 `{"date","used","limit","remaining"}` 的固定对象且恒出现
+   → 建 `QuotaOut` 复用（`AskOut.quota` 也是它，schema 单一来源）。
+   写 `quota: str` 是看错形状，写 `quota: dict` 是放弃校验和文档。
+2. **`| None` 该不该加：看旧 handler 有没有「不返回它」的分支**。
+   `StatusOut` 只有一条成功路径，`uptime`/`quota` 无条件出现 → 都不可选；
+   `AskOut` 的 `turn_id` 等在 429/错误分支确实没有 → 可选。声明成可选 =
+   告诉前端「可能不来」，契约无故变松。
+3. **默认值在 import 时固化，且只算一次**。`version: str = APP_VERSION`
+   的默认值在类定义时定型——这恰好与旧行为一致（旧代码也是模块加载时
+   跑一次 `_app_version()` 缓存住，因为内部是 subprocess，不能每请求调）。
+   要避开的只有：默认值留 `"V?"` 这类占位上线；以及 handler 里每请求
+   重新调 `_app_version()`（每次 fork 一个 git 进程）。
+   恒为固定值的字段（`status` 恒 `"ok"`）可用 `Literal["ok"] = "ok"`，
+   更贴近事实还白捡文档。
+
+## 12. 搬函数时的依赖检查（游离变量清单）+ 组合根
+
+**问题**：把函数从 `api_server.py` 抠进 `server/services/`，原来同文件的
+模块级全局（`config`）变成悬空引用——Python 不在 import 时报错，要等
+运行到那一行（往往是兜底分支，平时走不到）才 `NameError`。
+「能 import 成功」≠「依赖齐了」。
+
+**检查动作**（搬任何函数前）：扫函数体，列出所有「没在里面定义、也不是
+import 进来」的名字（游离变量），每个只有三条路：
+
+1. 变成**参数**——值来自运行期、测试要替换的选这条（`_app_version` 的
+   `config` → `fallback: str | None` 参数；顺带 `project_root` 也参数化，
+   否则 `Path(__file__).parent` 随文件搬家算错位置）；
+2. 变成**常量**跟着函数走（文案模板这类）；
+3. 极少数才保留为新模块自己的全局。
+
+**这就是依赖注入最朴素的样子**：函数需要什么从参数收，依赖关系写在签名上
+一眼可见，测试不用 mock 全局。配合 §10 的组合根模式——lifespan 统一
+装配（load config → 建 DailyQuota → 算 app_version → 挂 `app.state`），
+下层模块（schemas/services）全是纯声明 + 纯函数，import 零副作用。
+
+**什么进 `app.state`，什么是纯常量**（判断标准：是不是应用实例拥有的、
+活的、测试要换的东西）：
+
+| | 进 lifespan / `app.state` | 模块级常量即可 |
+|---|---|---|
+| 例子 | `DailyQuota`（有锁有状态）、`start_time`、`app_version`（避免 import 时跑 subprocess + 测试可盖） | 文案模板、路由前缀这类永不替换、无获取成本的值 |
+
+## 13. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
