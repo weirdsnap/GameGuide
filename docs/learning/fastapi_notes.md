@@ -546,7 +546,62 @@ flowchart LR
 - 搬文件后清理未使用的 import 和抄来的注释（如 status.py 里的
   「一组装ask相关的路由」）。
 
-## 14. 概念速查
+## 14. 反代后的客户端 IP：`_client_ip` 的信任模型
+
+### 为什么这 5 行看着简单实则关键
+
+`ip` 喂给 `RateLimiter`（单 IP 20 次/分、600 次/天）。摆在面前的两难：
+
+- **全用 TCP 对端 IP（`request.remote`）**：服务架在 Caddy 后面
+  （`reverse_proxy localhost:8765`），所有请求的 `remote` 都是 `127.0.0.1`——
+  全站用户共用一个限速名额，一人刷 20 次全网 429；
+- **无条件信 `X-Forwarded-For`（XFF）头**：XFF 只是普通 HTTP 头，任何人 curl
+  都能伪造，每换一个假 IP 换一份限速额度，限速形同虚设。
+
+折中：**信任起点是 TCP 连接（对端是谁），不是 HTTP 头**——只对白名单内的
+代理采信它传来的 XFF。
+
+### 逐行拆解
+
+```python
+def _client_ip(request) -> str:                      # api_server.py:178
+    remote = request.remote or "unknown"             # ① TCP 对端 IP（三次握手决定，伪造不了）
+    if remote not in config["trusted_proxies"]:       # ② 白名单 = ["127.0.0.1", "::1"]
+        return remote                                #    非可信对端：无视它带的 XFF
+    forwarded = request.headers.get("X-Forwarded-For", "")  # ③
+    client = forwarded.split(",", 1)[0].strip()       # ④ 只切一刀取最左段 + 去空格
+    return client or remote                          # ⑤ 没 XFF 时退回 remote
+```
+
+- ① `or "unknown"`：防 None/空串，宁可归到一个 `"unknown"` 限速桶也不报错；
+- ② 灵魂所在：请求绕过 Caddy 直连服务器时，对端 IP 不在白名单，自带 XFF 一律丢弃；
+- ④ XFF 格式为 `"客户端IP, 代理1, 代理2"`（左客户端、右靠近本机）；`split(",", 1)`
+  的 `1` 是 `maxsplit=1`（最多切一刀，长链不建无用列表）；
+- ⑤ 本地脚本直连 127.0.0.1 测试（在白名单但没发 XFF）时兜底返回 `127.0.0.1`。
+
+| 场景 | remote | 请求自带 XFF | 返回值 |
+|---|---|---|---|
+| 公网绕过 Caddy 直连 | `203.0.113.5`（非白名单） | 假 `1.1.1.1` | `203.0.113.5` |
+| 正常经 Caddy | `127.0.0.1`（白名单） | 真实用户 IP | 真实用户 IP |
+| 本机 curl 127.0.0.1 | `127.0.0.1`（白名单） | 空 | `127.0.0.1` |
+
+### 移植到 FastAPI 的对应关系与 `proxy_headers=False`
+
+- `request.remote` → `(request.client.host if request.client else None) or "unknown"`
+  （Starlette 的 `request.client` 可能是 None，多一层判断）；`headers.get` 不变。
+- **`uvicorn.run(..., proxy_headers=False)` 是这套逻辑成立的前提**：若为 True，
+  uvicorn 会抢先按自己的规则解析 XFF 并改写 `request.client.host`，第②行的白名单
+  检查就被架空了。设 False = 「对端 IP 原样给我，XFF 我自己验」。
+
+### 待验证疑点（暂不改行为，2026-12-27 记录）
+
+`[0]` 取最左的前提是「XFF 第一格一定干净」。但若 Caddy `reverse_proxy` 默认行为是
+把客户端 IP **追加到 XFF 末尾**，而攻击者自己预先发了 `X-Forwarded-For: 1.1.1.1`，
+到达应用的头可能是 `"1.1.1.1, 真实IP"`——取 `[0]` 会拿到伪造值。更稳的通用算法是
+**从右往左跳过可信代理**，但改之前必须先实测线上 Caddy 的真实行为。
+已转 `docs/SERVER_SIDE_TASKS.md` 核实（只验证不改配置）。
+
+## 15. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。

@@ -7,6 +7,29 @@
 > 日志/turns 数据分析归服务器侧；`src/rag_agent/`、`tests/`、`scripts/tool|build|fetch|enrich|eval`
 > 归 Mac 侧。交叉修改同一文件时遵守 AGENTS.md 的「防冲突纪律」（开工必拉、push 前再拉）。
 
+## P-20261227-a 核实 Caddy 下 X-Forwarded-For 的拼接顺序（只验证，不改配置/代码）
+
+背景（Mac 侧 2026-12-27）：`api_server._client_ip` 采信 XFF 时用
+`forwarded.split(",", 1)[0].strip()` 取**最左第一个**。若 Caddy `reverse_proxy`
+默认把客户端真实 IP **追加**到 XFF 末尾，而客户端预先自带了
+`X-Forwarded-For: 203.0.113.99`，到达应用的头会是 `"203.0.113.99, 真实IP"`——
+`_client_ip` 取 `[0]` 就会拿到伪造 IP（影响按 IP 限速与 turn 日志的 ip 字段）。
+详细分析见 `docs/learning/fastapi_notes.md` §14。
+
+**请服务器侧只做验证并回报数据**（本任务不含任何代码/配置修改）：
+
+1. 确认线上 Caddy 版本与 `Caddyfile` 里 `reverse_proxy` 是否配了 `trusted_proxies`；
+2. 发两条公开请求（用菜单/未识别游戏问句走 `NON_LLM_ROUTES`，`quota.refund()`
+   退款、不烧 LLM）：
+   - 第一条不带 XFF，第二条带 `-H 'X-Forwarded-For: 203.0.113.99'`；
+3. 查 `data/turns/*.jsonl`（或 `api_server.log` 的 `turn {...}`）最近两条记录的
+   `ip` 字段：
+   - 第一条的 `ip` 是否为你本机真实公网 IP；
+   - 第二条的 `ip` 是否变成了 `203.0.113.99`（是 → 伪造成功，`[0]` 取法确实有漏洞；
+     不是 → Caddy 已覆盖/清洗 XFF，现状安全）。
+4. 把结果（版本、Caddyfile 片段、两条 `ip` 值）回写到本节即可；是否需要改
+   `_client_ip`（如改为从右往左跳可信代理）由 Mac 侧按结果出实现方案。
+
 ## P-20261214-d 数值通道修复 + C1 裁判落地，评测抽集启动（2026-12-14）
 
 Mac 侧已推送两批，随「历史对齐 + fastembed 降版 + 重启」同批生效：
