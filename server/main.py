@@ -6,7 +6,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 import uvicorn
 
+from .services.config import load_config
 from .services.quota import DailyQuota
+from .services.rate_limiter import RateLimiter
 from .services.version import app_version
 
 
@@ -21,14 +23,17 @@ async def lifespan(app: FastAPI):
     # ===== 启动阶段：yield 之前的代码 =====
 
     project_root = Path(__file__).resolve().parents[1]
-    
+    config = load_config(project_root)
     quota = DailyQuota(
-        project_root / "./quota_file",  # TODO： project_root / config["quota_file"],
-        limit=100  # TODO： config["daily_quota"]
+        project_root / config["quota_file"],
+        limit=config["daily_quota"]
     )
+    rate_limiter = RateLimiter()
+    app.state.rate_limiter = rate_limiter
     app.state.quota = quota
     app.state.start_time = time.time()
-    app.state.version = app_version(project_root, "dev")  # TODO：config.get("version")
+    app.state.version = app_version(project_root, config.get("version"))
+    app.state.config = config
 
     yield  # 应用在此处开始接收请求
     # ===== 关闭阶段：yield 之后的代码 =====

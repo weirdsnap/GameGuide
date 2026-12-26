@@ -9,17 +9,19 @@ class ErrorOut(BaseModel):
     code: str
     request_id: str | None = None
 
-# # handler 里只有成功路径，错误用抛的
-# if quota_exhausted:
-#     raise QuotaExhausted()        # 自定义异常
-# return AskResponse(...)
+class QuotaOut(BaseModel):
+    """全局每日额度状态（DailyQuota.status() 的形状，各端点复用）"""
+    date: str
+    used: int
+    limit: int
+    remaining: int
 
-# # 形状在一个地方统一产出（这就是「处理错误」那章的内容）
-# @app.exception_handler(QuotaExhausted)
-# async def _(request, exc):
-#     return JSONResponse(status_code=429, content=ErrorResponse(
-#         error="额度已用完", code="quota_exhausted",
-#         request_id=request.state.request_id).model_dump())
+class StatusOut(BaseModel):
+    """状态响应"""
+    status: str
+    version: str
+    uptime: float
+    quota: QuotaOut
 
 class ChatMessage(BaseModel):
     """多轮历史里的一条消息。形状由 agent 层的消费方式决定graph.py:459。"""
@@ -58,22 +60,9 @@ class AskOut(BaseModel):
     """用户提问响应"""
     answer: str
     elapsed: float # round(elapsed, 1)
-    quota: dict | None = None
+    quota: QuotaOut | None = None
     turn_id: str | None = None
     session_id: str | None = None
     client_id: str | None = None
 
 
-class QuotaOut(BaseModel):
-    """全局每日额度状态（DailyQuota.status() 的形状，各端点复用）"""
-    date: str
-    used: int
-    limit: int
-    remaining: int
-
-class StatusOut(BaseModel):
-    """状态响应"""
-    status: str
-    version: str
-    uptime: float
-    quota: QuotaOut
