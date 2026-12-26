@@ -601,6 +601,30 @@ def _client_ip(request) -> str:                      # api_server.py:178
 **从右往左跳过可信代理**，但改之前必须先实测线上 Caddy 的真实行为。
 已转 `docs/SERVER_SIDE_TASKS.md` 核实（只验证不改配置）。
 
+### 直连模式 vs 反代模式：怎么配、谁来解析（暂缓选择，候选记录）
+
+这段逻辑只在「躲在反向代理后」才需要；裸跑直连时 XFF 与客户端无关。
+
+- **开关不用新加**：现有 `trusted_proxies` 本身就是模式切换——
+  `[]`（空列表）= 直连模式（永远返回 `remote`，不看 XFF）；
+  `["127.0.0.1", "::1"]` = 反代模式（只信本机代理）。
+  优于再加 `mode` 布尔字段（避免 `mode="proxy"` 但 `trusted_proxies=[]`
+  两个开关打架）。
+- **不要「自动选择」**：按请求里有没有 XFF 自动判断 = 伪造者最想要的放行；
+  按环境探测（本机有无 Caddy）则让 Mac / 服务器 / 沙箱行为不一致。
+  通用原则：**信任必须来自显式配置，永远不能来自流量本身**。
+
+**解析职责的两种归属**：
+
+| | 自实现 `get_client_ip`（现状，`proxy_headers=False`） | 移交 uvicorn（`proxy_headers=True, forwarded_allow_ips=["127.0.0.1"]`） |
+|---|---|---|
+| `get_client_ip` | 5 行白名单 + XFF 解析 | 一行 `request.client.host if request.client else "unknown"` |
+| 可信名单在哪读 | 应用内 `config["trusted_proxies"]` | `uvicorn.run` / 启动脚本参数 |
+| 优点 | 依赖关系在 Python 代码里可读、不依赖启动脚本 | 零自维护解析代码，框架标准能力 |
+| 代价 | 自维护解析逻辑（含上面的 `[0]` 疑点） | 「IP 怎么来的」在代码里看不到，排障要同时查启动参数 |
+
+结论状态：候选方案，**暂不做选择**；等服务器侧 XFF 拼接实测回来后再定。
+
 ## 15. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
