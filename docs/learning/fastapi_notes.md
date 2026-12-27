@@ -243,6 +243,24 @@ handler 里 `getattr(exc, "retry_after", None)` 有就带上；只有响应形�
 桩触发 `QuotaExceeded`（429 统一体）。**改完必须重启进程验证**
 （uvicorn 无 `--reload` 时跑的是旧代码，磁盘对 ≠ 行为对）。
 
+**非法 JSON 的归属：不在 handler 里接 `JSONDecodeError`**
+
+aiohttp 是手动 `await request.json()`，所以要在 handler 内
+`except json.JSONDecodeError`。FastAPI 声明 `body: AskIn` 后，JSON 解析发生在
+**handler 执行之前**：解析失败抛 `RequestValidationError`（内部包着
+`JSONDecodeError`）→ 直接进 `field_exception_handler`，handler 一行都不跑——
+因此**也不会扣额度**，不用退款。
+
+要对齐线上文案 `"无效的 JSON 格式"`：在 `field_exception_handler` 里看
+`exc.errors()` 的 `type`——JSON 解析失败专门标为 `"json_invalid"`（区别于
+`"missing"`、`"string_too_short"` 等字段校验失败）。第一条 `type` 是
+`json_invalid` 时直接返回 `error="无效的 JSON 格式"`（状态码 400），否则再拼
+字段错误详情；这样顺带也能把「问题不能为空」等旧文案逐条对齐。
+
+例外：handler **手动解析原始 body** 时才需要自己接 `JSONDecodeError`——
+如 `POST /api/hit`（前端为避开 CORS 预检发 `text/plain`，handler 需
+`json.loads(await request.body())` 后再用模型校验）。
+
 ## 10. Lifespan：应用的装配与拆解
 
 ```mermaid
@@ -625,7 +643,63 @@ def _client_ip(request) -> str:                      # api_server.py:178
 
 结论状态：候选方案，**暂不做选择**；等服务器侧 XFF 拼接实测回来后再定。
 
-## 15. 概念速查
+## 15. `/api/ask` 闸门顺序与扣退款（先做非流式，流式后置）
+
+### 为什么流式后置
+
+流式不是给现有 handler 加个参数，而是换了一套生命周期：
+
+| | 非流式 `/api/ask` | 流式 `/api/ask/stream` |
+|---|---|---|
+| handler 返回 | 一次性 `AskOut`，`response_model` 校验过滤 | `StreamingResponse(async_gen)`，`response_model` 退场，自拼 SSE 帧 |
+| 扣费时机 | 进 handler 扣 | **必须在创建 StreamingResponse 之前扣**：HTTP 200 头发出后改不了状态码 |
+| 退款时机 | `try` 包住 `await ask()` | 包住**异步生成器整个消费过程**：中途报错、客户端断连、取消上游任务（防后台白烧 token） |
+| 错误传递 | HTTP 状态码 + JSON | 已连上后出错只能发 `data: {"type": "error"}` 事件 |
+
+先做非流式把扣退款验对，之后流式复用同一个扣退款核心、外面只套 SSE 壳，不浪费。
+
+### 闸门顺序（顺序错了行为就变）
+
+```
+1. limiter.check(ip, config)      不过 → 429 限速（没扣额度，也不计入限速计数）
+2. quota.consume()                不过 → 429 额度文案（不计数）
+3. limiter.record(ip)             只有前两关都过才记录本次限速
+4. asyncio.wait_for(asyncio.to_thread(ask, ...), timeout=config["request_timeout"])
+   分支 A 正常但 route ∈ NON_LLM_ROUTES → quota.refund()（返回值赋回 quota_status！）
+   分支 B 正常真实问答                 → 不退
+   分支 C 超时 TimeoutError            → refund() + 504（3.11+ asyncio.TimeoutError 即内置 TimeoutError）
+   分支 D 意外异常                    → refund() 后裸 raise 交给全局异常通道
+```
+
+三个易漏细节：① 限速 `record` 在 `consume` 之后（额度耗尽被拒的轮次连限速计数都不加）；
+② `refund()` 返回退款后的最新状态，菜单退款分支要 `quota_status = quota.refund()`
+重新赋值再塞进响应；③ `except Exception: ...; raise` 用**裸 raise** 保留堆栈，
+不在 handler 里手搓 500 响应。
+
+### 复杂度收敛：一张「出口—退款」表 + 三刀切法
+
+钱扣出去后，除「成功且真调了 LLM」这一个出口，其余出口都要退：
+
+| 出口 | 真调了 LLM | 动作 | 返回 |
+|---|---|---|---|
+| 限速没过 | 否（未扣费） | — | 429 限速文案 |
+| 额度耗尽 consume=False | 否（未计数） | — | 429 额度文案（用线上模板拼） |
+| 菜单/未识别 | 否（白扣） | refund 并更新 quota_status | 200 + 退款后 quota |
+| 正常问答 | 是 | 不退 | 200 + 扣费后 quota |
+| 超时 | 否 | refund | 504 |
+| 意外异常 | 否 | refund + 裸 raise | 500（全局通道） |
+
+分三刀各自 curl 验收：**4a** 只做扣费 + 正常返回（约 5 行，验 `used` +1）→
+**4b** 补 try/except 退款与菜单退款（验菜单轮 `used` 不变）→ **4c** 最前面插限速
+闸门（验 21 次/分第 21 条 429，且 `/api/quota` 显示未扣额度）。
+
+辅助要点：构造 `AskOut(quota=quota_status)` 直接传 dict，pydantic 自动转成
+`QuotaOut`；`Depends` 同请求缓存——handler 依赖 `get_config` 且 `get_client_ip`
+也依赖 `get_config` 时，`get_config` 只跑一次。测真实额度 429 用
+`dependency_overrides[get_quota]` 换一个 `limit=0` 的 fake `DailyQuota`（用完
+`clear()`），不要用 `__quota_test__` 特判字符串当测试手段。
+
+## 16. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
