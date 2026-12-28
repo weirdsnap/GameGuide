@@ -787,6 +787,11 @@ HTTP 客户端自身的 timeout 掐断 TCP 连接，不靠 `wait_for`。所以 `
 当时遗留三处：`turn_id` 硬编码 `None` 未传变量；`to_thread` 未包 `wait_for`；
 非法 JSON 文案待按 `json_invalid` 对齐（见 §9）。
 
+后续收口（同日）：turn_id 与 `wait_for` 已补，手写 `FakeAsk`（spy+stub）在
+`tests/fastapi_server/test_ask.py` 落地 **7 条离线门控测试全绿（0.67s，零 LLM 调用）**——
+覆盖正常扣 1 / 菜单退款 / 额度耗尽 429 / 超时 504 退款 / 异常 500 退款（无 Traceback）/
+限速先于扣费 / 参数非法 400 不扣费。剩余打磨仅非法 JSON 文案对齐 `json_invalid`。
+
 ## 16. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
