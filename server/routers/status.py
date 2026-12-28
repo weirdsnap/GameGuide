@@ -24,3 +24,9 @@ async def handle_status(
             **quota.status()
         )
     )
+
+@router.get("/api/quota", response_model=QuotaOut)
+async def handle_quota(
+    quota_service: DailyQuota = Depends(get_quota)
+) -> QuotaOut:
+    return quota_service.status()

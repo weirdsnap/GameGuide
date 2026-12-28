@@ -28,10 +28,10 @@ router = APIRouter()          # 一组装ask相关的路由，一组api都可以
 )
 async def handle_ask(
     body: AskIn,
+    ip: str = Depends(get_client_ip),
+    config: dict = Depends(get_config),
     limiter: RateLimiter = Depends(get_rate_limiter),
     quota_service: DailyQuota = Depends(get_quota),
-    ip: str = Depends(get_client_ip),
-    config: dict = Depends(get_config)
 ) -> AskOut:
     # TODO： 涉及store 的部分
     # 身份与历史：先解析 session，再由服务端装配（SERVER_HISTORY=1）或沿用请求体 history
@@ -41,11 +41,9 @@ async def handle_ask(
     client_id, session_id = body.client_id, body.session_id
     turn_id = uuid.uuid4().hex[:12]
 
-    # ip = _client_ip(request)
     ok, msg = limiter.check(ip, config)
     if not ok:
         raise RateLimited(msg)
-        # return web.json_response({"error": msg}, status=429)
 
     allowed, quota_status = quota_service.consume()
     if not allowed:
@@ -56,11 +54,13 @@ async def handle_ask(
 
     meta: dict = {}
     history = [m.model_dump() for m in body.history] if body.history else None
-
     t0 = time.time()
     try:
-        answer = await asyncio.to_thread(
-            ask, body.question, history=history, verbose=True, meta=meta,
+        answer = await asyncio.wait_for(
+            asyncio.to_thread(
+                ask, body.question, history=history, verbose=True, meta=meta,
+            ),
+            timeout=config["request_timeout"]
         )
     except TimeoutError:
         quota_service.refund()
