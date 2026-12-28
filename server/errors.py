@@ -23,6 +23,9 @@ class QuotaExceeded(AppError):
     status_code = 429
     code = "quota_exceeded"
 
+class RateLimited(AppError):
+    status_code = 429
+    code = "rate_limited"
 
 async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     response_body = ErrorOut(

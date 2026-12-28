@@ -8,7 +8,7 @@ import uvicorn
 
 from .services.config import load_config
 from .services.quota import DailyQuota
-from .services.rate_limiter import RateLimiter
+from .services.rate import RateLimiter
 from .services.version import app_version
 
 
@@ -20,7 +20,6 @@ from .errors import register_exception_handlers
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # ===== 启动阶段：yield 之前的代码 =====
 
     project_root = Path(__file__).resolve().parents[1]
     config = load_config(project_root)
@@ -34,7 +33,7 @@ async def lifespan(app: FastAPI):
     app.state.start_time = time.time()
     app.state.version = app_version(project_root, config.get("version"))
     app.state.config = config
-
+    # ===== 启动阶段：yield 之前的代码 =====
     yield  # 应用在此处开始接收请求
     # ===== 关闭阶段：yield 之后的代码 =====
     
