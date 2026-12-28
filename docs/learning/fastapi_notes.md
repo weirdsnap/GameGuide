@@ -759,6 +759,34 @@ dict 叫 `quota_status`。完整歧义分析与 v2 展望记在设计债里，�
 避免 `set_db_path` 改模块全局），把容错壳收进类方法里，再挂 `app.state.store` →
 `get_store` → `resolve_session` 依赖 → begin/finish/discard（与退款分支同一生命周期）。
 
+### 超时相关：await / to_thread / wait_for 的分工
+
+`wait_for` 和 `await` **不是二选一**：`asyncio.wait_for(coro, timeout=...)` 返回的
+本身也是协程，必须照样 `await` 它——`await` 管「怎么等（让出事件循环）」，
+`wait_for` 管「最多等多久」。
+
+- 裸 `await asyncio.to_thread(ask, ...)` **没有超时源**：卡住就无限等，
+  `except TimeoutError` 永远不会因超时被触发；
+- `wait_for` 内部：把协程包成 `Task` → `call_later` 挂闹钟 → 正常完成就撤闹钟返回；
+  超时则取消 Task，把内部 `CancelledError` 转成 **`TimeoutError`** 抛出。
+  `timeout` 单位是秒，支持 float（测试传 `0.1` 即可立刻触发，不用真等两分钟）。
+
+**重要边界（`to_thread` 的取消≠线程停了）**：Python 强杀不了正在跑的线程。
+`wait_for` 超时取消的只是 asyncio 的 `Task` 外壳——主协程准时醒来退款并返回 504，
+但**后台线程里的 `ask()` 很可能还在跑直到结束**，token 成本可能照烧（线上
+`api_server.py:795` 同此行为，契约一致）。要让上游 LLM 调用也真中断，得靠 LLM
+HTTP 客户端自身的 timeout 掐断 TCP 连接，不靠 `wait_for`。所以 `wait_for` 保证的是
+「HTTP 层按时给用户交代」，不是「上游工作立刻消失」。
+
+#### 非流式 ask 验收实测记录（2026-12-28，沙箱 127.0.0.1:8000）
+
+全部通过：① 菜单 3 连发全 200，`quota.json` count 不动、响应 `used` 同步回落；
+② 真实问答 200，`count` 净 +1；③ 每分钟第 21 条 429 且 `code="rate_limited"`
+（此时菜单请求也不再加 count）；④ 限速满时空白问题与非法 JSON 仍返回 400
+（验证 pydantic 在 handler 前跑，不受限速影响）。
+当时遗留三处：`turn_id` 硬编码 `None` 未传变量；`to_thread` 未包 `wait_for`；
+非法 JSON 文案待按 `json_invalid` 对齐（见 §9）。
+
 ## 16. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
