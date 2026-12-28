@@ -359,3 +359,92 @@ fixture 不是零代价的胜利，理解代价才知道什么时候收敛使用
 声明需要什么、框架用图把依赖组装好」，代价是用一部分静态可检查性换取了组合自由度
 和测试信噪比。**
 
+### 与 unittest setUp / tearDown 的一眼对照
+
+| unittest | pytest fixture |
+|---|---|
+| `setUp(self)` | fixture 的 `yield` 之前 |
+| `tearDown(self)`（测试失败也执行） | `yield` 之后（或 `try/finally` 的 finally 段） |
+| `self.xxx` 黑板挂属性传值 | `yield` / `return` 直接交回参数（如 `yield c`） |
+| `setUpClass` / `tearDownClass` | `scope="module"` / `"session"` |
+| 一个类固定一套套餐 | 测试在参数列表按需点菜 + `autouse` 兜底 |
+
+pytest 能直接收集运行 `unittest.TestCase` 子类，`setUp`/`tearDown` 照常生效，
+因此老测试不用改，新测试直接写函数即可。
+
+## 10. /api/ask 测试实战：门控规则、FakeAsk、monkeypatch vs mock
+
+### 测什么：测门控规则，不测 LLM 聪明不聪明
+
+HTTP handler 单元测试测的是**门控规则**（扣费、退款、限速先后顺序、超时与异常退款、
+入参转换、响应契约）。LLM 本身**一律换成假的**——毫秒级、不烧 token、输出可控。
+LLM 真实效果评估另走 e2e / ragas 通道。
+
+### 可控假替身：FakeAsk（spy + stub 合一）
+
+handler 调用方式：`ask(body.question, history=..., verbose=True, meta=meta)`。
+假函数签名必须收得下这 4 个参数，并顺手写 `meta["route"]`（退款分支依赖它）：
+
+```python
+class FakeAsk:
+    def __init__(self, mode="agent"):
+        self.mode = mode          # "agent" | "menu" | "timeout" | "boom"
+        self.calls = []           # 记录每次被调参数（spy）
+
+    def __call__(self, question, history=None, verbose=False, meta=None):
+        self.calls.append((question, history))
+        if self.mode == "menu":
+            meta["route"] = "menu"; return "菜单"
+        if self.mode == "timeout":
+            time.sleep(0.5)
+        if self.mode == "boom":
+            raise RuntimeError("LLM down")
+        meta["route"] = "agent"; return "假答案"
+```
+
+安装：`monkeypatch.setattr("server.routers.ask.ask", fake)`。
+要测「被拦下的请求根本没碰 LLM」，断言 **`fake.calls == []`** 即可，比文字硬得多。
+
+### 三层断言法（每个测试尽量三层都查）
+
+1. **响应层**：HTTP 状态码、`body["code"]` / `answer` / `quota`；
+2. **内部状态层**：直接查计数器对象 `client.test_quota.status()["used"]`（绕过 HTTP 独立验真，
+   防响应快照碰巧蒙对而库扣错）；
+3. **下游交互层**：`fake.calls == []` 或 `len(fake.calls) == N`、检查传给下游的 history 是否已
+   从模型转成了 list[dict]。
+
+七条核心用例与「出口—退款表」一一对应（测试名可用中文，失败报告极直观）：
+正常问答（扣 1、`turn_id` 12 位）/ 菜单轮退款（响应 used 与库 count 都回 0）/
+额度耗尽 429（换 `limit=0` 的 `DailyQuota` override，不计数且 `fake.calls==[]`）/
+超时 504（`request_timeout=0.05` 配 sleep 0.5s）/ 异常 500（`code="internal_error"`、
+无 Traceback、退款）/ 限速 429（`rate_limit_per_min=2`，第 3 次 `rate_limited` 且额度仍 2）/
+参数非法 400（空白与 `content=b"not-json"`，不扣费不进 handler）。
+
+### 中途改配置的辅助函数放哪
+
+像 `override_cfg(request_timeout=0.05)` 这种**参数在测试中途才确定、每次调用不同**的，
+写成普通函数放在 `test_ask.py` 顶部（`FakeAsk` 下方）即可，不用 `@pytest.fixture`。
+注意它的清理责任：若依赖 `client` fixture 末尾的 `app.dependency_overrides.clear()`
+来清理，**所有调用它的测试签名里都必须带 `client`**（否则 override 泄漏到下个测试）。
+哪天有测试不带 `client`，就升级为独立 fixture 自带 `yield` 后清理。
+
+### monkeypatch 与 unittest.mock 的精确关系
+
+`unittest.mock` 是**两件东西**：① `patch`（临时替换模块里的名字）+ ② `Mock` 对象
+（可编程返回值/副作用、自动记录 `call_args_list`）。
+
+- pytest 的 `monkeypatch` **只管第①件**（替换名字、测试结束自动回滚）；
+- 手写 `FakeAsk` 干的是**第②件**——`self.calls` 就是手写版的 `Mock.call_args_list`。
+  完全等价于 `with patch("server.routers.ask.ask") as m: m.side_effect = my_fn; ...`。
+
+体验差异：不用 `unittest.mock` 装饰器叠罗汉（`@patch` 会把 mock 对象按**倒序**塞进
+测试函数参数列表，极易对错号），也不用多一层 `with` 缩进——`monkeypatch` 是 fixture，
+一个干净参数，替换语句按执行顺序写，测试结束（含失败）自动恢复。
+
+`monkeypatch.setattr("pkg.mod.attr", new_val)` 执行机制：拆出模块路径（pytest 自动 import）
+与属性名 → 把旧值记入回滚清单 → `setattr` 替换。默认 `raising=True`：**模块属性名打错会
+当场报错**，不会静默新建一个拼错的属性让真函数漏跑。
+
+路径铁律再强调：**patch「使用方模块里的名字」而非「定义处」**——`ask.py` 是
+`from rag_agent.multi_agent import ask`，就要 patch `server.routers.ask.ask`。
+
