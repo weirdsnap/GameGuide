@@ -699,6 +699,11 @@ def _client_ip(request) -> str:                      # api_server.py:178
 `dependency_overrides[get_quota]` 换一个 `limit=0` 的 fake `DailyQuota`（用完
 `clear()`），不要用 `__quota_test__` 特判字符串当测试手段。
 
+命名约定：契约字段 `AskOut.quota` 名字锁死（装的是状态字典）；handler 内部的
+`DailyQuota` 对象参数改名 `quota_service`（`Depends` 参数名不影响注入），快照
+dict 叫 `quota_status`。完整歧义分析与 v2 展望记在设计债里，见
+`architecture_notes.md` §6。
+
 ## 16. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。

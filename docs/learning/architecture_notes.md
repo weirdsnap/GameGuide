@@ -103,3 +103,28 @@ B1 实现中提出）。
 `code + message`（Stripe 式），或直接采用 **RFC 9457 Problem Details**
 （`type/title/status/detail/instance`，`application/problem+json`）——
 IETF 的错误契约标准，企业 API 的参照系。
+
+## 6. 设计债：quota 一名三义（对象 / 状态字典 / 契约字段）
+
+**问题**（2026-12-28 用户在 `ask.py` 接 quota 时提出）：单词 `quota` 同时
+出现在三个层次，写在一起（如 `AskOut(quota=quota_status)`）极易混淆——
+
+1. `AskOut.quota`：响应契约字段名，里面装的其实是**状态字典**；
+2. `DailyQuota` 实例：有锁、有文件路径、有 `consume/refund/status` 方法的**计数器对象**；
+3. `quota.status()` / `consume()` 返回的 dict：那一刻的**状态快照**（之后计数变了它也不更新，
+   所以退款后必须 `quota_status = quota.refund()` 重新赋值）。
+
+**为什么不动契约名**：`AskOut.quota` 和响应 JSON 里的 `"quota"` 是线上既有承诺
+（与 §5 `error` 同理），改名违反「只增不改」，迁移期严格照用。
+
+**过渡措施（内部变量命名约定）**：
+
+- 依赖参数/局部变量表示**机器对象**时用 `quota_service`（或 `quota_counter`），
+  不在 handler 内单用 `quota`；`Depends` 的参数名纯局部有效，不影响注入；
+- 状态字典一律带后缀 `quota_status`；
+- 通用惯例：有行为/状态的实例后缀 `_service`（或本体名如 `rate_limiter`），
+  纯数据快照/行记录后缀 `_status` / `_info` / `_row`。
+
+**将来选项**（若开 v2 契约）：把响应字段改名或新增更明确的别名
+`quota_status`（`quota` 在 v2 弃用，先并存过渡再下线），让字段名本身说明
+「这是一份额度状态信息，而不是计数器服务」。
