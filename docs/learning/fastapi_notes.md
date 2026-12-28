@@ -261,6 +261,31 @@ aiohttp 是手动 `await request.json()`，所以要在 handler 内
 如 `POST /api/hit`（前端为避开 CORS 预检发 `text/plain`，handler 需
 `json.loads(await request.body())` 后再用模型校验）。
 
+**裸 raise 的三种抛法对比，及「抛给谁接」的前提**
+
+```python
+except Exception:
+    quota_service.refund()
+    raise                        # ① 裸 raise：只准在 except 内，抛原异常，保留原始堆栈
+    # raise e                    # ② 抛变量 e：堆栈末尾多叠一行 raise 位置
+    # raise AppError("...") from e  # ③ 换新异常但用 from e 链住原异常（__cause__ 可追溯）
+```
+
+**裸 raise 只负责「原样交出去」，最终输出什么形状取决于注册了哪些处理器**。
+若 `errors.py` 只注册了 `StarletteHTTPException`、`RequestValidationError`、
+`AppError` 三个 handler（沙箱现状），普通 `RuntimeError`/网络异常裸 raise 后
+**不属于这三类任何一个 → 落到 FastAPI 默认纯文本 `Internal Server Error` 500**
+（形状失控，前端拿它当回答渲染就是一行英文）。
+
+两种解法：
+- handler 内直接 `raise AppError("处理请求时出错") from e`——变 AppError，
+  进 `custom_exception_handler` 输出 `ErrorOut`（文案与线上 `api_server.py:836` 一致）；
+- 或在 `errors.py` 再注册一个 `Exception` 兜底处理器（返回 500 `ErrorOut` +
+  `logger.exception` 记堆栈），handler 内就能放心裸 `raise`。后者一劳永逸：
+  以后新路由漏掉的异常也自动是统一形状（MRO 保证 AppError/HTTPException 仍优先命中各自的处理器）。
+- 改完**重启 uvicorn 再验证**（实测踩过：磁盘已改 `RateLimited`，未重启进程
+  返回的 429 `code` 仍是旧的 `"quota_exceeded"`）。
+
 ## 10. Lifespan：应用的装配与拆解
 
 ```mermaid
@@ -703,6 +728,36 @@ def _client_ip(request) -> str:                      # api_server.py:178
 `DailyQuota` 对象参数改名 `quota_service`（`Depends` 参数名不影响注入），快照
 dict 叫 `quota_status`。完整歧义分析与 v2 展望记在设计债里，见
 `architecture_notes.md` §6。
+
+### 三个 id 与 store 旁路的拆分（现阶段 store 推迟）
+
+`id` 不是一个东西，旧代码里三个 id 各管一层，**生成本身都不需要 store**（都是
+`uuid`）：
+
+| id | 含义 | 谁生成 | 用途 |
+|---|---|---|---|
+| `client_id` | 哪个浏览器（匿名身份） | 前端传，无则后端 `uuid4().hex` | 查「我的会话列表」、校验会话归属 |
+| `session_id` | 哪一段对话 | 前端传旧值复用或后端新建 | 装配多轮历史（多个 turn 共用一个） |
+| `turn_id` | 这一轮问答 | **后端每次生成** `uuid.uuid4().hex[:12]`（`AskIn` 没有它） | 前端反馈 `/api/feedback` 指回该轮、占位行配对、日志对账 |
+
+旧 `api_server.py` 那坨 session/store glue（`resolve_session`/`assemble_history`/
+`begin_turn_safe`/`finish_turn_safe`/`discard_turn_safe`）看着 90 行，实质是
+「几条 uuid/归属规则 + 每次写库包一层 `try StoreError` 容错壳（存储挂了问答照答）」：
+
+- `resolve_session`：核心只是生成 `cid` + 一次 `store.get_session` 归属判断 +
+  `store.ensure_session`；
+- `assemble_history`：**线上默认 `GAMEGUIDE_SERVER_HISTORY=0`，就是直接用请求体
+  `body.history`**（`assemble_history` 里第一行就 `return fallback`）——
+  沙箱现有的 `[m.model_dump() for m in body.history]` 已经是线上默认行为；
+- `begin/finish/discard_turn`：分别一次 `begin_turn`（调 LLM 前占位，防刷新丢「问过什么」）/
+  `finish_turn`（补答案与 meta 字段）/ `discard_turn`（菜单轮不留占位）。
+
+**排期策略**：第 4 刀（4a–4c 扣费/限速）完全不碰 store——`turn_id` 用 uuid 生成、
+`client_id`/`session_id` 透传（或 None 时补 uuid）、`history` 用请求体，并把
+`turn_id/client_id/session_id` **传进 `AskOut`**（算出来没传会让响应里它们是 null）。
+下一阶段接 store 时再用小类封装 `db_path`（`store.py` 函数都支持 `db_path=` 参数，
+避免 `set_db_path` 改模块全局），把容错壳收进类方法里，再挂 `app.state.store` →
+`get_store` → `resolve_session` 依赖 → begin/finish/discard（与退款分支同一生命周期）。
 
 ## 16. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
