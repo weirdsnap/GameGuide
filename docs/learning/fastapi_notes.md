@@ -1,6 +1,6 @@
 # FastAPI 学习笔记
 
-> 个人速查用，随学习进度持续补充。配合 `server/` 沙箱与
+> 个人速查用，随学习进度持续补充。pytest 测试写法在 `pytest_notes.md`；配合 `server/` 沙箱与
 > `docs/api_evolution/`（演进方案）使用。
 > 原则：**声明式 API——你写类型标注，框架干活。**
 
