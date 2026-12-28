@@ -252,3 +252,110 @@ def test_timeout_refunds_quota(make_client, monkeypatch):
 | `monkeypatch` 改了但没生效 | patch 了定义处（`rag_agent...`）而非 import 后的使用处 | patch `server.routers.ask.ask` |
 | 前一个测试设了 override，后一个行为不对 | `dependency_overrides` 忘清或 fixture 作用域太大 | fixture teardown 里 `app.dependency_overrides.clear()`，用 function 作用域 |
 | `import file mismatch` | 两个子目录里有同名 `test_*.py` 且无 `__init__.py` | 子目录加 `__init__.py` 或保证文件名唯一 |
+
+## 9. 演进理念：从 unittest 到 fixture，为什么会变？
+
+### 家谱与来源
+
+测试框架有一条清晰的家族树：**xUnit**（Kent Beck 为 Smalltalk 写的 SUnit）
+→ Java 的 **JUnit**（1998）→ Python 官方标准库的 **unittest**（PyUnit，1999 年诞生，
+后并入标准库）→ 2002 年 Python 社区另起炉灶的 **pytest**（脱胎于 PyPy 项目的
+py.test）。Python 的 unittest 严格说只是 xUnit 思想「翻译」进 Python 的版本，
+它的类结构更像 Java 而非 Python 原生习惯——这也是它后来被改造的伏笔。
+
+### 早期 xUnit / unittest 的哲学（OOP 时代：继承 + 模板方法）
+
+unittest 的世界观建立在两个经典 OOP 模式上：
+
+1. **继承与模板方法（Template Method）**：框架定义好「一生」的骨架
+   （`setUp` → `test_xxx` → `tearDown`），你的任务是继承 `TestCase`、
+   填重写这些格子。这就是 Hollywood Principle：**「你别调用框架，框架来调用你」**；
+2. **`self` 对象状态当共享上下文**：一个测试方法是一套对象生命周期，
+   `setUp` 把东西挂在 `self` 上，测试方法从 `self` 取——对象即容器。
+
+当年这么设计完全合理：Java 时代写测试的大都是后端工程师，类与继承是最熟悉的
+工具；编译型语言里方法名与类型受编译器检查，`self.xxx` 是显式字段。
+
+### 实践中暴露出的五个痛点（变革的推动力）
+
+1. **信噪比低、仪式重**：测一个 3 行的函数，也要先写 `class TestFoo(TestCase):`
+   再往里缩进两层；断言还不能用 Python 原生 `assert`——因为原生 `assert a == b`
+   失败时只说一句干巴巴的「assert False」（且 Python `-O` 模式会把 assert 语句直接剥掉！），
+   所以 unittest 被迫造出 `assertEqual`、`assertNotIn`、`assertAlmostEqual`、
+   `assertRaises`……几十个方法名（业界戏称 assert 动物园）。测试本来是要读逻辑，
+   结果被类声明和方法名噪音淹没；
+2. **一个类只能有一套 setUp**：10 个测试里 8 个要普通配额、2 个要 0 配额，
+   共享准备就打架——要么在 setUp 里写 `if self._testMethodName == ...` 丑陋分支，
+   要么硬拆出 `TestQuotaEmpty` 等一堆继承子类。**类继承树被迫反映「测试准备的组合」，
+   而不是业务含义**（违反组合优于继承）；
+3. **`self` 是隐式黑板**：`setUp` 和测试方法隔在文件两头，靠 `self.quota` 传值——
+   读者得来回翻找 `self` 上被塞了哪些属性；类型检查器/IDE 也不知道类型；
+   更隐蔽的是多个测试共享同一个类实例属性默认值时容易串状态；
+4. **复用靠继承层次**：想在多个测试类间复用一段准备逻辑，只能写 mixin 基类再继承，
+   组合多个能力时容易掉进多重继承菱形坑；
+5. **难并行、难按参数组合**：`self` 实例状态和类级共享状态让「同时开 4 个进程并行跑测试」
+   风险很高。
+
+### pytest 的三次关键破局
+
+**破局一：测试就是普通函数 + 原生 assert（断言重写 assertion rewriting）**
+
+pytest 敢说「测试直接写函数、断言直接写 `assert`」，靠的是一项硬核工程：
+它在 import 测试模块时用 AST 变换改写 `assert` 语句——遇到 `assert a == b` 时，
+先算两边值，不等时自动把两边各自的值/子结构 diff 拼进报错信息（哪怕开了 `-O`，
+pytest 加载时改写的代码仍生效）。这直接消灭了 assert 动物园：一行原生
+`assert resp.json()["code"] == "http_504"` 比 `self.assertEqual(...)` 更短，
+失败时给的差异信息还更丰富。
+
+**破局二：把「继承基类」换成「声明参数依赖」——和 FastAPI `Depends` 是同一思想**
+
+fixture 的本质是**依赖注入（Dependency Injection）**：
+
+```python
+# 继承范式（Hollywood）：你属于某个基类，框架按固定骨架调你，状态存 self
+# 注入范式（声明式）：你声明「我这个测试需要哪些东西」，框架按名字把参数组装好递进来
+def test_refund(client, tmp_path): ...
+```
+
+映射关系惊人地对称：
+
+| unittest 时代 | pytest 时代 | 同样发生在 Web 框架里（你们正在经历的） |
+|---|---|---|
+| 继承 `TestCase` 基类 | 写普通函数 | 继承/遵守框架固定 handler 模板 → 普通 `async def` |
+| `self` 黑板共享状态 | 参数显式声明依赖 | handler 里自己掏全局/请求 dict → `body: AskIn` + `Depends` |
+| 一个类一套 `setUp` | 任意多个 fixture 自由组合 | 一个巨型 `try` 块处理所有请求 → 依赖树组合 |
+| 覆写 `setUp` 钩子方法 | `yield` + 上下文管理器管生命周期 | 回调钩子 → `lifespan` 的 `asynccontextmanager` |
+
+为什么行业两边同时转向「参数声明依赖」？因为函数式/声明式的签名把
+**「要什么、给了什么、生命周期在哪结束」全部压缩到一个可见的签名里**，框架从
+「父类模板」退到了「自动组装图（graph）的执行器」。fixture 之间可以依赖 fixture
+（`client(tmp_path)`）→ pytest 把所有 fixture 关系看成一张**有向无环图（DAG）**
+做拓扑排序执行（有环直接报错）——和依赖注入容器（Spring/Guice）以及 FastAPI 的
+`Depends` 解析树一模一样。
+
+**破局三：组合优于继承 + 局部性 + 隔离默认**
+
+- **组合**：两个互不相关的 fixture（`quota` 和 `limiter`）在同一个测试里组合使用，
+  不需要它们同在一个基类里；
+- **局部性（locality）**：资源准备与清理写在 `yield` 前后同一处函数里（借助生成器
+  实现，本质就是 §with/RAII），而不像 `setUp`/`tearDown` 分处两个方法隔着屏幕；
+- **隔离成为默认值**：默认 `scope="function"` 每次新建——宁可慢一点点，也默认假设
+  测试之间**互相独立**（不假设执行顺序、可随机顺序跑、可并行 pytest-xdist 跑）。
+  这是测试理论里的共识：**共享可变状态的测试，最后都会变得没人敢随便重排和并行**。
+
+### 也要诚实看代价（pytest 不是银弹）
+
+fixture 不是零代价的胜利，理解代价才知道什么时候收敛使用：
+
+- **字符串名字查找是运行期的**：`def test_x(cient):`（拼错一个字母）Python 编译期
+  完全不报错，要到 pytest 跑起来才抛 `FixtureLookupError`；普通函数引用在 IDE 里
+  能「查找引用」，字符串 fixture 名跳转和重命名重构更难。所以 FastAPI 推荐
+  `Annotated[T, Depends(fn)]` 显式给函数引用，pytest 社区也发展出插件辅助补全；
+- **隐式魔法多**：`autouse=True`、同名覆盖、向上查找三层 conftest——图省事堆多了，
+  会出现「测试签名只写了 1 个参数，实际背后自动跑了 5 个准备步骤」，出 bug 难追。
+  所以原则不变：**安全底线（隔离数据目录）用 autouse，业务依赖全显式写参数名**。
+
+一句话总结演进主线：**从「框架定义类模板、人用继承往里填」，演进为「人写纯函数
+声明需要什么、框架用图把依赖组装好」，代价是用一部分静态可检查性换取了组合自由度
+和测试信噪比。**
+
