@@ -190,6 +190,49 @@ SQL 数据库（有自己的 SQLite 层）、静态文件/模板、WebSockets、
 标准做法：中间件生成 id → 写 `request.state`（handler 用）→ 写响应头
 （客户端/日志对账用），handler 零感知。
 
+### `request_id` 设计原理深挖
+
+**1. 本质**：correlation ID（关联 ID / 请求级追踪单号），给一次 HTTP 请求发一个
+唯一标识，让中间件 → 依赖 → handler → 异常处理器 → 访问日志/turn 日志/错误体
+全程挂同一个号。出了错拿它 grep 日志，能把这一次请求的行从并发交错的几百行里精准捞出。
+
+**2. 双写位置分工**：响应头 `X-Request-Id` 给机器/网关/curl/浏览器 Network 看，
+**全响应类型通用**（含 404、静态文件、SSE）；`ErrorOut.request_id` 给前端代码/报错用户
+读（前端把 error 当回答渲染，埋点上报可直接从 body 取）。
+
+**3. `request.state` vs `app.state`**（关键区分）：
+- `app.state` 是**进程级口袋**，全局所有并发请求共享（放 quota/config）——
+  把 request_id 放这里会互相覆盖串号；
+- `request.state` 是**单次请求私有口袋**（底层存 ASGI `scope["state"]`），随请求创建
+  随请求销毁。中间件写进去，下游 handler/deps/异常处理器经 `request` 都能取到——
+  因为中间件和 handler 之间隔着框架的路由/依赖调度层，自定义参数传不过去，
+  只能挂在 `request` 信封上。
+
+**4. 客户端传入的 `X-Request-Id` 不要盲信**：它是公网输入——畸形编码写回响应头可能抛错、
+超长字符串会撑爆日志、特殊字符污染纯文本日志。工程做法：白名单 sanitize——符合
+`^[A-Za-z0-9_-]{1,64}$` 才采纳回显，否则当作没传由服务端重新生成（正常值如
+`trace-abc-001` 照样回显；乱码则重生成新 id）。
+
+**5. 与 turn_id / trace_id 的区别**：
+- `request_id` 是**观测/链路维度**（一次 HTTP 请求）——连参数校验 400 被拦在 handler 外的
+  请求都有它，而那些请求根本没有 `turn_id`；
+- `turn_id` 是**业务数据维度**（一轮问答，落库 turns 主键、反馈关联）。
+  所以 `turn_record` 只增 `request_id` 字段而非替代 `turn_id`，两条轴交叉分析；
+- 微服务里的 OpenTelemetry `trace_id/span_id` 是跨服务调用链概念，单体服务里
+  `request_id` 就是够用的轻量 trace id，不用为上它引入 OTel。
+
+**6. 为什么 `uuid4().hex[:12]`（12 位 = 48 bit 随机空间，约 281 万亿）**：
+`uuid4` 纯随机不泄露 MAC/时间（优于 uuid1），hex 纯 ASCII 无需转义；按生日悖论
+N²/(2·2⁴⁸)，一万条日志内碰撞概率 ≈ 0.000018%，即使极偶然撞上也只是多捞出两行，
+看时间戳即可分辨（它是排障线索不是金融主键），12 位视觉简洁与项目 `turn_id` 一致。
+
+**7. 中间件与异常链的位置关系**：用户 `app.middleware` 位于 `ExceptionMiddleware`
+**外层**——handler 抛的 `QuotaExceeded`、框架抛的校验错都被内层异常处理器先翻译成
+正常 `Response` 交回中间件，所以中间件 `call_next` 后总能给它们加上响应头。
+唯一例外是**没人注册的兜底异常**：它以异常形式穿过中间件（`call_next` 直接 raise，
+`return response` 走不到），被最外圈 `ServerErrorMiddleware` 接住返回默认纯文本 500
+（默认不带 `X-Request-Id` 头）——这也是给 `Exception` 注册统一兜底处理器的收益之一。
+
 ## 9. 错误处理：三条通道收敛成一种形状
 
 **目标**：无论错误从哪来，客户端只见 `ErrorOut`（`{"error", "code", "request_id"}`）。
