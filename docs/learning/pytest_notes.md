@@ -448,3 +448,83 @@ class FakeAsk:
 路径铁律再强调：**patch「使用方模块里的名字」而非「定义处」**——`ask.py` 是
 `from rag_agent.multi_agent import ask`，就要 patch `server.routers.ask.ask`。
 
+## 11. 测试覆盖怎么评估：出口表 + 状态转移，分清分层职责
+
+不要只看「测试条数够不够多」，按两个维度对表查盲区：
+
+1. **出口表覆盖**：分支的每个代表路径有没有用例（非流式 6 个出口已有 7 条全绿覆盖）；
+   注意同一分支的**等价输入变体**——例如 `NON_LLM_ROUTES = {menu, unknown, error}`，
+   只测了 `menu` 不够，尤其 `route="error"`（`ask()` 正常返回错误文案但 meta 标 error，
+   走退款）与「抛异常进 except」是两条完全不同的代码路径；反向再验 `route="fallback"`
+   不在退款集合里（正常扣 1，防误加进退款表）。
+2. **状态转移覆盖（最大盲区）**：单测各自重置状态，掩盖「连续操作后计数器坏掉」。
+   应在**同一个测试里对同一计数器连发序列**，断言状态依次变化：
+   `正常扣 1 → 菜单退 0 → 再扣 1 → 超时退 1`（`used` 依次 `1 → 0 → 1 → 1`）——
+   钉住「加减可逆」和快照同步。
+
+其它值得补的高性价比边界（handler 层）：
+
+- 回传字段：`client_id` / `session_id` 请求带值时原样回传；连发两次 `turn_id` 不相等
+  （防写死常量）；
+- 校验变体：缺 `question` 键（`{}`）→ 400；`history` 里 `role="system"` → 400
+  （`Literal["user", "assistant"]` 契约守卫）；`"  螳螂爪  "` → 200 且下游收到
+  **已 strip 的值**（验证 `@field_validator` 真的 `return v` 写回了字段）；
+- `get_client_ip` 的白名单两侧（非白名单来源带 XFF 应被忽略）——可拆到 deps 函数
+  单测里直接构造假 request 测，比在 TestClient 里凑来源 IP 简单稳定。
+
+**分层职责、不在 handler 层重复测的东西**：`DailyQuota` 自身的多线程并发原子性、
+跨天 `_roll` 切日重置，归已有的 `tests/test_quota.py` 单测负责；handler 层只验证
+「在正确的时机调了 consume/refund」。给框架行为本身写测试（如 response_model 过滤
+多余键）也没必要——证明的是 FastAPI 没坏，不是业务没坏。
+
+## 12. TDD 红—绿—重构与契约先行（xfail 欠条模式）
+
+### 两种场景两种规则
+
+- **给已有代码补回归测试**：写出来**必须第一次就绿**。红只说明「测试写错」或「代码有 bug」，
+  当场的任务就是改到绿，不能攒着红往下写。
+- **给未实现的契约写测试（契约先行 / TDD）**：先按目标契约写断言，此时应当**先红**
+  再写实现转绿。
+
+**Red 的核心纪律：必须「红得对」**。合格的 Red 是跑到了 `assert` 行、报
+`AssertionError: assert 200 == 429` 这类「契约尚未实现」的差异；如果是
+`NameError` / `KeyError` / `TypeError` 挂掉，说明测试自己没写对、根本没测到契约。
+**没见过一次正确红的测试可能是假绿**（断言对象写错，怎么改实现都过）。
+
+### 推进节奏
+
+- **节奏 B（推荐，TDD 小步循环）**：一次只写「下一条」契约测试 → 红（且红得对）→
+  写最小实现让它绿 → **同时确保原有测试一条不变红**（绿色部分就是防止新代码
+  破坏旧契约的护栏）→ 小步提交 → 下一条。
+- **节奏 A（一次写几十条全红再逐个改绿）**：失败清单噪声大，分不清「旧欠账」和
+  「新引入的回归」，日常开发不推荐；只适合做一次性全量契约审计清单。
+
+### 想「提前整批写好目标契约」怎么办：xfail(strict=True) 欠条模式
+
+给未实现契约的测试挂上预期失败标记，平时套件整体是绿的、欠账数可见：
+
+```python
+@pytest.mark.xfail(strict=True, reason="request_id 中间件待实现")
+def test_error_response_carries_request_id(client, monkeypatch):
+    ...  # 断言按目标契约正常写，不改
+```
+
+三态自动跟踪：
+
+| 实现状态 | 测试运行结果 | pytest 判定 | 含义 |
+|---|---|---|---|
+| 未实现 | 失败 | **XFAIL**（套件整体绿，计为预期失败） | 账上的欠条 |
+| 已实现 | 通过 | **XPASS** → 因 `strict=True` 判为 **FAIL**！ | **强制提醒摘掉标记**，测试转正 |
+
+`strict=True` 必不可少：不加时实现好了只是静默显示 XPASS 无人理会，加了的目的是
+「逼你回来摘标记」。本项目现成先例：
+
+- `tests/test_routing_gaps.py` / `test_routing_regression.py`：`xfail(strict=True)`
+  做「已知债务白名单」（注释明确写「修好后变 XPASS 直接报 failure，提醒摘除」）；
+- `tests/test_history_trim.py`：**条件式 xfail**（`condition=函数尚未存在`，补齐实现后
+  condition 自动失效变真测试）；
+- `tests/test_spoiler_act3_terms.py`：词表补齐前整文件 xfail，补齐后自动变真守卫。
+
+一句话总结：**回归测试永远不欠红债；新契约用「一次红一条、绿一条」推进；
+要提前整批写下远期契约，就给它们挂 strict 欠条，别让整个套件长期泡在失败里。**
+
