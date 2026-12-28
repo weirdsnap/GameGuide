@@ -121,6 +121,16 @@ def _isolate_gameguide_data(tmp_path, monkeypatch):
 | `caplog` | 捕获 logging 日志 | `assert "warning" in caplog.text` |
 | `request` | 当前测试的元信息上下文对象 | 读 fixture 参数/间接参数化（进阶再看） |
 
+**参数从哪里来**：测试签名里的参数名统一去「已注册 fixture 表」按名字查，来源可以
+三层混合——自己 `conftest.py` 写的（如 `client`）、pytest 内置插件自动注册的
+（如 `tmp_path` / `monkeypatch`，不用 import）、普通辅助参数（`@pytest.mark.parametrize` 给的）。
+`tmp_path` 底层在系统临时目录下建带测试函数名子串的真实目录，每个测试独立一份，
+默认保留最近几次运行方便排查失败现场。想看当前全部可用 fixture 及官方说明：
+
+```bash
+.venv/bin/python -m pytest --fixtures -q
+```
+
 `monkeypatch` 最值钱的特性是**路径必须写到「使用方模块里的那个名字」**：
 `ask.py` 里是 `from rag_agent.multi_agent import ask`，所以要 patch
 `server.routers.ask.ask`，而不是 `rag_agent.multi_agent.ask`。
@@ -491,6 +501,14 @@ class FakeAsk:
 `NameError` / `KeyError` / `TypeError` 挂掉，说明测试自己没写对、根本没测到契约。
 **没见过一次正确红的测试可能是假绿**（断言对象写错，怎么改实现都过）。
 
+实操小技巧——**让 Red 保持干净的 AssertionError，而不是 KeyError/TypeError**：
+- 断言响应头用 `resp.headers.get("x-request-id")`，别用下标 `resp.headers["x-request-id"]`
+  （未实现时前者返回 None → `assert None == expected` 干净失败；后者直接抛 KeyError）；
+- 断言错误体字段同理用 `body.get("request_id")`；
+- 假替身函数签名一定收全被测代码传入的关键字参数（如 `__call__(self, question,
+  history=None, verbose=False, meta=None)`，或直接 `def fake(*args, **kwargs)` 兜底），
+  避免 `TypeError: unexpected keyword argument 'meta'` 这类「假替身没装好」的伪红。
+
 ### 推进节奏
 
 - **节奏 B（推荐，TDD 小步循环）**：一次只写「下一条」契约测试 → 红（且红得对）→
@@ -527,4 +545,23 @@ def test_error_response_carries_request_id(client, monkeypatch):
 
 一句话总结：**回归测试永远不欠红债；新契约用「一次红一条、绿一条」推进；
 要提前整批写下远期契约，就给它们挂 strict 欠条，别让整个套件长期泡在失败里。**
+
+### 实战规格：第 2 步 `/api/quota` 与 `request_id` 的 TDD 契约
+
+**先写测试、跑出预期 Red 再实现**；文件放 `tests/fastapi_server/test_status_quota.py`
+与 `test_request_id.py`（同目录共享 `conftest.py` 的 `client` fixture，测试里临时加的
+`dependency_overrides` 也会由它的 teardown 统一 clear）。
+
+**契约一：`GET /api/quota`**
+- 200 + `QuotaOut` 四键（`date/used/limit/remaining`，`set(body) == {...}` 精确锁键）；
+- 只查不扣：连续调用后 quota 计数不变；预扣 3 次后查询显示 `used=3, limit=10, remaining=7`。
+- **预期 Red**：`assert 404 == 200`（路由未注册，404 走统一 http_exception_handler）。
+
+**契约二：`request_id` 中间件**
+1. 请求头 `X-Request-Id` 非空则原样回用，否则服务端生成 `uuid4().hex[:12]`（12 位 hex）；
+2. 每个响应带 `X-Request-Id` 响应头，值等于该 id；
+3. 写入 `request.state.request_id`，使 `ErrorOut.request_id` 与响应头同值（不再为 None）；
+4. 覆盖 200（`/api/status`）、400（空白问题）、404（不存在路径）、429（`limit=0` AppError）。
+- **预期 Red**：`.get("x-request-id")` 返回 None → `assert rid is not None` 失败
+  （中间件未实现），旧 7 条门控测试保持全绿。
 
