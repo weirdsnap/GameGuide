@@ -838,7 +838,95 @@ HTTP 客户端自身的 timeout 掐断 TCP 连接，不靠 `wait_for`。所以 `
 覆盖正常扣 1 / 菜单退款 / 额度耗尽 429 / 超时 504 退款 / 异常 500 退款（无 Traceback）/
 限速先于扣费 / 参数非法 400 不扣费。剩余打磨仅非法 JSON 文案对齐 `json_invalid`。
 
-## 16. 概念速查
+## 16. 中间件（Middleware）：洋葱模型、执行顺序与陷阱
+
+### 心智模型：双向洋葱，不是单向流水线
+
+中间件套在所有 handler 外圈：**请求从外往里穿，响应从内往外穿**。
+`call_next` 就是「内层那一层」——`await call_next(request)` 把请求往内推并挂起等待，
+内层返回 Response 后再继续跑本中间件的后半段。
+
+两个中间件 A 在外、B 在 inner 时，执行日志顺序：
+```
+① A 前半段 → ② B 前半段 → ③ handler → ④ B 后半段 → ⑤ A 后半段
+```
+进门与出门顺序相反（后进先出，栈结构），与嵌套 `with` / 嵌套 `try/finally` 同理。
+
+### 标准写法逐行拆解（以 request_id 为例）
+
+```python
+import uuid
+from fastapi import FastAPI, Request
+
+@app.middleware("http")                          # 等价于 app.add_middleware(BaseHTTPMiddleware, dispatch=...) 的糖
+async def request_id_middleware(request: Request, call_next):
+    incoming = (request.headers.get("X-Request-Id") or "").strip()  # None/未传→""，strip 防空格
+    rid = incoming or uuid.uuid4().hex[:12]       # Python or：左值为假（含空串）取右值
+    request.state.request_id = rid               # 写请求级私有口袋，下游 deps/handler/errors 均可读
+
+    response = await call_next(request)          # 必须 await！返回的是内层 Response 对象
+
+    response.headers["X-Request-Id"] = rid       # .headers 是普通可变字典，直接加键不改 body
+    return response                              # 必须 return！
+```
+
+要点：
+- 必须 `async def`；漏 `await` 拿到的是协程对象、handler 根本没跑；
+- **漏 `return response` → `RuntimeError: No response returned.`**；
+- `request` 参数与 `Depends` 注入的 `Request` 是同一个请求对象；`call_next` 类型是
+  `async (request: Request) -> Response` 的可调用对象，直接调用不要自己造参数。
+
+### 中间件的四类用途
+
+| 类型 | 位置 | 例子 |
+|---|---|---|
+| ① 请求前准备/记账 | `call_next` 之前 | 生成 request_id、记 `t0 = time.time()`、初筛身份 |
+| ② 响应后加工/对账 | `call_next` 之后 | 贴 `X-Request-Id` 响应头、结构化访问日志记耗时、Prometheus 指标 |
+| ③ 短路拦截 | **不调 `call_next`**，直接 `return Response` | 鉴权失败返回 403 JSON、维护期返回 503（看板 `dashboard_denied` 同类） |
+| ④ 异常兜底/转换 | `try: await call_next(...)` 包住 | 捕获未处理异常记堆栈/转响应（与 `errors.py` 处理器分工注意外层关系） |
+
+短路联动坑：若外层有「短路直接 return」的中间件，内层 request_id 中间件的后半段跑不到，
+短路响应就没有 `X-Request-Id`——所以 request_id 应放尽量外层（或短路响应自己带头）。
+
+### 多个中间件顺序与异常处理器的关系
+
+Starlette 注册是 `insert(0)` 进 `user_middleware`：**后注册的中间件在更外层、进门先跑**
+（装饰器写在上面的先注册更靠内；记不住就写两行 `print` 跑一次实测顺序）。
+
+```mermaid
+flowchart TD
+    subgraph OUT["Starlette 中间件洋葱（从外到内）"]
+        SM["ServerErrorMiddleware（最外圈：接无人处理的崩溃，返回裸文本 500）"]
+        MW1["其他外层中间件（如 CORS 应在足够外层，确保错误响应也带 CORS 头）"]
+        MW2["request_id 中间件"]
+        subgraph EM["ExceptionMiddleware（内层：跑 errors.py 注册的异常处理器）"]
+            RT["路由匹配 → pydantic 校验 → handler"]
+        end
+    end
+    RT -->|"QuotaExceeded / HTTPException / ValidationError"| EM
+    EM -->|"已转成正常 Response（正常 return 出来）"| MW2
+    MW2 -->|"后半段照常贴头"| SM
+```
+
+- 业务异常/校验错/404 都在 `ExceptionMiddleware` **内层被翻译为正常 Response**，
+  穿过 `call_next` 时是正常返回值 → `request_id` 后半段一定能贴头；
+- 裸未捕获异常穿过 `call_next` 时是 **raise 抛异常** → 中间件后半段（`return response`）跑不到，
+  被外层 `ServerErrorMiddleware` 接住返回默认纯文本 500（不带自定义响应头）。
+
+### 中间件特有的陷阱（区别于 handler）
+
+1. **在中间件里直接 `raise HTTPException(403)` 没人接**：`HTTPException` 处理器在内层
+   `ExceptionMiddleware` 里，你的中间件在它外层——抛出去会绕过处理器直达最外层
+   变成 500。**中间件里要拒绝请求，一律直接 `return JSONResponse(...)`**；
+2. **别在异步中间件里写同步阻塞**：`time.sleep`、同步 requests 调用会卡死整个事件循环，
+   所有并发用户一起卡住；等待用 `await asyncio.sleep(...)`；
+3. **别随便在中间件里读 `await request.body()`**：请求流读取容易影响后续消费——
+   参数解析交给 `body: AskIn` 声明式校验；
+4. 高级写法备注：星型中间件还有纯 ASGI 类写法（`__init__(self, app)` + `async def __call__(scope, receive, send)`），
+   没有 BaseHTTPMiddleware 的流包装层开销、可处理更底层场景；常规接口中间件用
+   `@app.middleware("http")` 足够，先精通这一种。
+
+## 17. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
