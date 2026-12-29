@@ -692,7 +692,16 @@ async with AsyncExitStack() as request_stack:
    旧快照响应、后端才退款结算。handler 内 `async with` 在 return 前结算，能保证响应里
    `AskOut.quota` 就是结算后的最终数字。
 
-#### `paid_turn` 为何选 handler/生成器内部的 `async with`
+#### 计费上下文管理器（最终定名 `quota_billing`）为何选 handler/生成器内部的 `async with`
+
+> 命名记录：草稿名 `paid_turn` 弃用——① `paid`（已付款）是完成态，与实际「先预扣、退出才结算」
+> 不符；② `turn` 与业务已有的 `turn_id` / `turns` 表（落库问答记录）撞概念，易让人以为包含写库。
+> 定名 **`quota_billing`**（额度计费，只管钱不管落库），yield 句柄变量名 `bill`（含最终
+> `bill.quota_status` 快照）；`NON_LLM_ROUTES` 定义在 `server/services/quota_billing.py` 单源维护。
+> 结算用 `try: yield bill` + 紧邻 `completed = True` + `finally`（不写 except）——
+> 异常/CancelledError 从 yield 抛出会跳过 `completed = True` 直接进 `finally`，`not completed`
+> 即捕获一切非正常退出（含 BaseException 取消），原异常自然继续抛出不需手动重抛。
+> consume/超额 raise 放在 `try` 之前，保证超限拒绝时不进 `finally`、不多调 `refund()`。
 
 - **入口计费时机**：进 handler 后才进 `async with`——pydantic 校验 400 根本不进块，零扣零退；
 - **非流式结算时机**：return 前结算完，响应里的额度快照就是最终值；
