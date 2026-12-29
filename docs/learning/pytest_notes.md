@@ -591,9 +591,16 @@ def test_matrix(client, monkeypatch, route, expected_used): ...
 
 ### 在 TestClient 里测「未捕获异常裸 500」的两个必备技巧
 
-1. **`client.raise_server_exceptions = False`**：TestClient 默认 True——服务端未捕获异常
-   直接以 Python 异常形式抛进测试函数（pytest 记为测试自身出错，拿不到响应对象）。
-   设 False 后测试才能像真实客户端一样收到 HTTP 500 再断言状态码/响应头。
+1. **`raise_server_exceptions=False` 必须传给构造函数，且理解 ServerErrorMiddleware 的二次抛出**
+   （2026-12-29 实测验证修正）：
+   - TestClient 默认 True。真正持有并读取这个开关的是内部 **transport** 对象——在已建好的
+     `client` 实例上写 `client.raise_server_exceptions = False` 只改了外层对象的同名属性，
+     **transport 根本读不到**！必须写 `TestClient(app, raise_server_exceptions=False)`
+     由 `__init__` 同步给内部（或改 `client._transport.raise_server_exceptions`，不推荐私有属性）；
+   - 即使注册了 `add_exception_handler(Exception, ...)`，`ServerErrorMiddleware` 的行为也是
+     **「先调用 handler 把 500 Response 发给客户端，然后故意再次 `raise exc`」**——
+     生产里 uvicorn 接住二次异常只记服务器日志（用户早已收到正常 JSON 响应）；测试里只有
+     transport 的 `raise_server_exceptions=False` 才会吞掉这次二次抛出，把已发出的 500 交给你断言。
 2. **绕开 handler 内部 try/except 制造异常**：要测「未捕获异常」，不能 patch `ask` 抛错
    （那会被 handler 的 `except Exception` 捕获并包成已注册的 `AppError`，走的是正常
    异常处理器通道）；应当在 `Depends` 解析阶段（如 override `get_client_ip` 抛

@@ -929,7 +929,13 @@ flowchart TD
 - 业务异常/校验错/404 都在 `ExceptionMiddleware` **内层被翻译为正常 Response**，
   穿过 `call_next` 时是正常返回值 → `request_id` 后半段一定能贴头；
 - 裸未捕获异常穿过 `call_next` 时是 **raise 抛异常** → 中间件后半段（`return response`）跑不到，
-  被外层 `ServerErrorMiddleware` 接住返回默认纯文本 500（不带自定义响应头）。
+  被外层 `ServerErrorMiddleware` 接住。
+- **关键细节（`Exception` 处理器的位置与二次抛出）**：`add_exception_handler(Exception, fn)`
+  会被 Starlette 特殊安排到 `ServerErrorMiddleware`（最外层），而**不在**内层 `ExceptionMiddleware`。
+  后果：① 未捕获异常冲出来时，`request_id` 中间件的后半段不会执行 → 兜底 handler 若想返回
+  `X-Request-Id` 响应头，**必须自己在 JSONResponse 里加**（body 里的 `request_id` 不受影响，
+  因为中间件前半段已写进 `request.state`）；② `ServerErrorMiddleware` 发完响应后还会二次
+  `raise exc`（让服务器层记日志），不影响线上客户端收到的响应（已发送完毕）。
 
 ### 中间件特有的陷阱（区别于 handler）
 
