@@ -591,16 +591,60 @@ def test_matrix(client, monkeypatch, route, expected_used): ...
 
 ### 在 TestClient 里测「未捕获异常裸 500」的两个必备技巧
 
-1. **`raise_server_exceptions=False` 必须传给构造函数，且理解 ServerErrorMiddleware 的二次抛出**
-   （2026-12-29 实测验证修正）：
-   - TestClient 默认 True。真正持有并读取这个开关的是内部 **transport** 对象——在已建好的
-     `client` 实例上写 `client.raise_server_exceptions = False` 只改了外层对象的同名属性，
-     **transport 根本读不到**！必须写 `TestClient(app, raise_server_exceptions=False)`
-     由 `__init__` 同步给内部（或改 `client._transport.raise_server_exceptions`，不推荐私有属性）；
-   - 即使注册了 `add_exception_handler(Exception, ...)`，`ServerErrorMiddleware` 的行为也是
-     **「先调用 handler 把 500 Response 发给客户端，然后故意再次 `raise exc`」**——
-     生产里 uvicorn 接住二次异常只记服务器日志（用户早已收到正常 JSON 响应）；测试里只有
-     transport 的 `raise_server_exceptions=False` 才会吞掉这次二次抛出，把已发出的 500 交给你断言。
+1. **为什么 `client.raise_server_exceptions = False` 不行，构造函数传参才行（实测排障复盘）**
+
+   **错法**：
+   ```python
+   client.raise_server_exceptions = False   # 看似关掉了开关
+   resp = client.post("/api/ask", ...)       # ← 结果仍抛 RuntimeError 打断测试，根本没执行到下面 assert！
+   ```
+   **对法**（开关在 `__init__` 里传入，且用 `with` 驱动生命周期）：
+   ```python
+   with TestClient(app, raise_server_exceptions=False) as c:
+       resp = c.post("/api/ask", ...)        # 正常拿到 HTTP 500 Response 对象，继续往下断言
+   ```
+
+   **两层机制叠加，缺一不可理解**：
+
+   - **机制 A（TestClient 内部结构）**：`TestClient` 本身只是个门面，真正收发请求、检查
+     `raise_server_exceptions` 的是它在 `__init__` 里创建的内部 **`TestClientTransport` 对象**。
+     `__init__` 会在构造时把 `raise_server_exceptions` 参数值**复制一份存进 transport 自己的属性里**。
+     事后在 `client` 实例上赋 `client.raise_server_exceptions = False`，只是往外层对象的
+     `__dict__` 里写了个新属性——transport 对象存的那份值仍然是构造时的 `True`，没人去读外层属性。
+     所以**配置类开关要么在构造函数传参，要么改配置对象的引用本身**，不要在已建好的组合体外贴属性。
+
+   - **机制 B（ServerErrorMiddleware 的「先发响应、再抛异常」）**：即使你注册了
+     `app.add_exception_handler(Exception, handler)`，`ServerErrorMiddleware` 的处理流程也是
+     `调你的 handler 生成 500 JSONResponse → await response(...) 把响应发出去 → 最后故意 raise exc`。
+     它源码里就写明了理由：让服务器层能记日志，并让测试客户端可选地把异常抛出来。
+     生产环境 uvicorn 接住这个二次异常只记服务器日志（客户端早就收到 JSON 响应了）；
+     而测试里 transport 读到 `raise_server_exceptions=True` 就会接住这次二次异常并往测试函数里抛。
+
+   两条链放一起对照，一目了然：
+
+   ```mermaid
+   flowchart TD
+       H["你的 Exception 兜底 handler 已生成并发出 500 JSON"] --> R["ServerErrorMiddleware 故意再 raise exc"]
+       R --> T{"transport 里的 raise_server_exceptions"}
+       T -->|"仍为 True（外层赋属性没生效时）"| X["异常被抛进测试函数<br/>client.post() 处中断，拿不到 resp ❌"]
+       T -->|"False（构造函数传参生效）"| OK["transport 吞掉二次异常<br/>把已发出的 500 Response 交回测试 ✅"]
+   ```
+
+   实用排障启示：**「业务 handler 明明跑了、测试却抛异常」时，先看 pytest 的 `Captured log call`**——
+   本次测试里日志已打印 `ERROR gameguide.api: errors.py 未捕获异常`，直接证明业务兜底函数已执行，
+   是测试装置把响应流上的异常给抛了出来。`pytest --runxfail` 参数也很实用：临时无视所有
+   `xfail` 标记跑测试，看被欠条藏起来的真实断言/异常到底是什么。
+
+### 自检：怎么区分「正当改测试」与「改测试凑绿」
+
+| | 作弊式凑绿 | 正当修正测试 |
+|---|---|---|
+| 改动对象 | **业务断言标准**（把预期调松，如 `==200` 改成 `in(200,500)`） | **测试装置/契约理解错误**（如开关没传到 transport、断言前测试已崩） |
+| 改完断言强度 | 变弱 | 不变甚至更强（如顺手补了 `body["request_id"] == 响应头` 一致性断言） |
+| 反向检验 | 删掉业务代码的修复，测试居然还是绿的 | **把业务代码退回修复前，测试立刻重新失败** |
+
+最后那行就是「朴素变异检验法（mutation testing 思想）」：**验证一条测试是不是真守卫，
+就临时撤掉被测代码的实现看它会不会红**。不红的测试再漂亮也是摆设。
 2. **绕开 handler 内部 try/except 制造异常**：要测「未捕获异常」，不能 patch `ask` 抛错
    （那会被 handler 的 `except Exception` 捕获并包成已注册的 `AppError`，走的是正常
    异常处理器通道）；应当在 `Depends` 解析阶段（如 override `get_client_ip` 抛
