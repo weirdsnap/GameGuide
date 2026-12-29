@@ -156,6 +156,104 @@ with self._lock:          # __enter__()  → acquire()
 是协议约定而非普适的生命周期保证。就「锁/文件/连接的确定释放」而言效果等价
 （`with open(...)`、连接池 `with pool.connection()` 同理）。
 
+### 扩展：上下文管理器完整机制（脱离业务的纯 Python 协议）
+
+定义：**「进入代码块时自动准备、离开代码块时（无论正常还是抛异常）自动收尾」的协议**。
+加锁、开关文件、计时、事务、临时改配置再还原——凡「成对动作」都适合。
+
+#### A. 原型：类实现 `__enter__` / `__exit__`
+
+```python
+class Timer:
+    def __enter__(self):
+        self.start = 10.0
+        return self                      # return 什么，with ... as 就拿到什么
+
+    def __exit__(self, exc_type, exc_val, tb):
+        # exc_type 异常类型 / exc_val 异常实例 / tb 堆栈；正常离开时三者全为 None
+        print(f"__exit__ 执行，exc_type={exc_type}")
+        return False                     # False/None = 不吞异常；True = 吞掉异常
+```
+
+四条核心规则：
+
+1. **`as` 接到的值 = `__enter__` 的返回值**，不一定是 `self`：
+   若 `__enter__` 写 `return "宝贝"`，则 `with Box() as x:` 里 `x` 就是 `"宝贝"`。
+   `__enter__` 若返回 `self`，`as` 变量自然就是该类实例。
+2. **`__exit__(self, exc_type, exc_val, tb)` 固定收三个位置参数**（形参名任意）：
+   正常结束全 `None`；块内抛异常则填上异常类型、实例、堆栈，可在收尾处分类处理。
+3. **`__exit__` 返回值控制异常去留（抑制异常机制）**：
+   | `__exit__` 返回 | 效果 |
+   |---|---|
+   | `False` 或 `None`（不写 return 默认 None） | 不拦截：收尾后原异常继续往外抛 |
+   | `True` | **吞掉异常**：出 `with` 块后程序继续往下跑（块内 raise 之后的行仍跳过） |
+
+   只吞指定异常的标准写法：
+   ```python
+   def __exit__(self, exc_type, exc_val, tb):
+       if exc_type is TimeoutError:
+           return True
+       return False                 # 其它异常原样放行
+   ```
+
+4. **块内提前 `return` 也会触发清理**：`with` 内写 `return` 时，`__exit__` 在函数真正返回前
+   照常执行完毕。
+
+#### B. 语法糖：`@contextmanager` + `yield`（日常最常用）
+
+```python
+from contextlib import contextmanager
+
+@contextmanager
+def demo():
+    resource = {"状态": "已打开"}
+    try:
+        yield resource                 # 把值交给 with ... as
+    finally:
+        print("清理执行")              # 无论块里正常、异常还是 return 都跑
+
+with demo() as r:                      # 只能在 with 块里使用一次（生成器消耗完即失效）
+    ...
+```
+
+**生成器如何被驱动成上下文管理器**：装饰器替你做了三件事——
+1. 进 `with` 调 `next(gen)`：函数跑到 `yield` 暂停，`yield` 后的值交给 `as`；
+2. 正常出 `with` 再调 `next(gen)`：从 `yield` 往下跑完（`finally` 执行）；
+3. **块内抛异常出 `with` 时，框架用 `gen.throw(异常)` 把异常「扔回」到 `yield` 那一行炸开！**
+
+理解了第 3 点，就懂了两种写法的差别：
+
+- **只清理不吞异常（`try: yield ... finally: ...`）**：异常从 `yield` 行冒出 → 执行 `finally` →
+  没有被 `except` 捕获 → 异常继续向外抛。**最常用、最安全默认**；
+- **处理/吞掉块内异常（`try: yield ... except ValueError as e: ...`）**：
+  `except` 抓到的是 **with 块里面抛出的异常**！若分支里不重新 `raise`，生成器函数正常结束
+  = 异常被吞掉（等价于类版 `return True`）；只想处理一部分，分支末尾写裸 `raise` 放行其余的。
+- 对比记忆：类版 `return True` 的「吞掉」在生成器版里就是 `except` 里「不 re-raise」。
+
+#### C. 异步双胞胎：只差前缀和关键字
+
+| | 同步 | 异步 |
+|---|---|---|
+| 装饰器 | `@contextmanager`（`contextlib`） | `@asynccontextmanager`（`contextlib`） |
+| 类方法 | `__enter__` / `__exit__` | `async def __aenter__` / `async def __aexit__` |
+| 使用 | `with cm() as x:` | `async with cm() as x:`（只能写在 `async def` 里） |
+
+返回值/吞异常语义与同步版**完全一致**。需要异步版的理由：清理本身可能是异步操作
+（如释放异步连接、cancel 后 `await task`），同步 `__exit__` 里不能写 `await`，
+所以用 `async def __aexit__` / `@asynccontextmanager` 的异步 `finally`（可 `await`）。
+
+#### D. 常用组合与标准库工具
+
+- 一行多个管理器：`with open(a) as f1, open(b) as f2:`（Python 3.10+ 可圆括号换行写）——
+  从左到右依次进入，从右到左逆序退出；
+- 自己重入复用注意：裸 `@contextmanager` 生成器是一次性的，不能把同一个 cm 对象跨两次
+  `with` 复用（需要多次进入就用工厂函数/类实现协议，或每次调函数新建）；
+- `contextlib.suppress(ValueError)`：现成的吞指定异常管理器；
+- `contextlib.closing(obj)`：给只有 `.close()` 没实现协议的对象套上 `with`；
+- `contextlib.ExitStack`：动态循环 `stack.enter_context(cm)` 堆任意多个上下文，
+  最后统一 `stack.close()`（或 `with ExitStack() as stack:`）按逆序全部退出——适合
+  「按运行期条件创建 N 个资源」的场景（前文 pytest 测试管理多个 TestClient 用过）。
+
 ## 3. 有 GIL 为什么还要锁
 
 GIL 只保证**单个字节码**原子，不保证一段逻辑原子。以 `consume()` 为例，
