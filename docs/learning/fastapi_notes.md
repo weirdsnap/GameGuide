@@ -852,6 +852,12 @@ HTTP 客户端自身的 timeout 掐断 TCP 连接，不靠 `wait_for`。所以 `
 ```
 进门与出门顺序相反（后进先出，栈结构），与嵌套 `with` / 嵌套 `try/finally` 同理。
 
+**旧记忆索引（Koa 用户秒懂）**：几乎等价于 Koa 的
+`app.use(async (ctx, next) => { /*前半段*/; await next(); /*后半段*/ })`——
+`call_next` 就是 `next`，差别只在 Koa 把响应挂在 `ctx` 上最后统一发，
+而 FastAPI 显式 `return response` 把 `Response` 对象交回上一层；
+外层 `try { await next() } catch` 接内层异常的写法也完全通用。
+
 ### 标准写法逐行拆解（以 request_id 为例）
 
 ```python
