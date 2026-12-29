@@ -1,9 +1,10 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import time
+import uuid
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 import uvicorn
 
 from .services.config import load_config
@@ -20,7 +21,7 @@ from .errors import register_exception_handlers
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
+    # ===== 启动阶段：yield 之前的代码 =====
     project_root = Path(__file__).resolve().parents[1]
     config = load_config(project_root)
     quota = DailyQuota(
@@ -33,7 +34,6 @@ async def lifespan(app: FastAPI):
     app.state.start_time = time.time()
     app.state.version = app_version(project_root, config.get("version"))
     app.state.config = config
-    # ===== 启动阶段：yield 之前的代码 =====
     yield  # 应用在此处开始接收请求
     # ===== 关闭阶段：yield 之后的代码 =====
     
@@ -45,21 +45,22 @@ register_exception_handlers(app)
 async def root():
     return {"message": "Hello World"}
 
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+     # ── 前半段：请求进 handler 之前执行 ──
+    incoming = (request.headers.get("X-Request-Id") or "").strip()
+    rid = incoming or uuid.uuid4().hex[:12]
+    request.state.request_id = rid
+
+    # ── 分界点：把请求交给内层，并在这里「暂停等待」结果 ──
+    response = await call_next(request)
+
+    # ── 后半段：内层响应回来了，但还没发给客户端，在这里加工 ──
+    response.headers["X-Request-Id"] = rid
+    return response
+
 app.include_router(ask_router)   # 把 ask.py 里那组路由挂进应用
 app.include_router(status_router)   # 把 status.py 里那组路由挂进应用
-
-# @router.post("/api/ask", response_model=AskResponse)
-# async def handle_ask(
-#     body: AskRequest,                    # ① pydantic 自动校验，错了我看不到
-#     ctx: RequestContext = Depends(...),  # ②③④ request_id/IP/限速在依赖里做完
-# ):
-#     async with quota_service.paid_turn(ctx) as turn:   # ⑤⑧ 扣费/退款进上下文管理器
-#         result = await ask_service.run(body, turn)      # ⑦
-#         return AskResponse.of(result)                   # ⑩ 响应模型兜底
-# # 超时 → 中间件；500 → 全局异常处理器；观测 → 中间件统一记
-
-
-# 由于路径操作是按顺序依次运行的，因此，一定要在 /users/{user_id} 之前声明 /users/me
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000, proxy_headers=False)

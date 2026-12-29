@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger("gameguide.api")
 
 from fastapi import HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -17,7 +19,6 @@ class AppError(Exception):
     def __init__(self, error: str):
         self.error = error          # 给人看的消息
         super().__init__(error)
-
 
 class QuotaExceeded(AppError):
     status_code = 429
@@ -67,9 +68,27 @@ async def custom_exception_handler(request: Request, exc: QuotaExceeded) -> JSON
         content=response_body.model_dump()
     )
 
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("未捕获异常: %s", exc)
+    rid = getattr(request.state, "request_id", None)  # request.state 可能还没有request_id属性
+    headers = {"X-Request-Id": rid} if rid else {}  # 注意：headers 的值不能为 None，所以没 rid 就不传
+    response_body = ErrorOut(
+        error="处理请求时出错",
+        code="internal_error",
+        request_id=rid,
+    )
+    return JSONResponse(
+        status_code=500,
+        content=response_body.model_dump(),
+        headers=headers,
+    )
+
+
 def register_exception_handlers(app):
+    """注册异常处理函数"""
 
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, field_exception_handler)
     app.add_exception_handler(AppError, custom_exception_handler)
+    app.add_exception_handler(Exception, unhandled_exception_handler)
 
