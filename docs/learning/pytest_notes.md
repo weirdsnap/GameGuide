@@ -563,5 +563,43 @@ def test_error_response_carries_request_id(client, monkeypatch):
 3. 写入 `request.state.request_id`，使 `ErrorOut.request_id` 与响应头同值（不再为 None）；
 4. 覆盖 200（`/api/status`）、400（空白问题）、404（不存在路径）、429（`limit=0` AppError）。
 - **预期 Red**：`.get("x-request-id")` 返回 None → `assert rid is not None` 失败
-  （中间件未实现），旧 7 条门控测试保持全绿。
+  （中间件未实现），旧门控测试保持全绿。
+
+## 13. 进阶测试技巧与实战教训（2026-12-29 补充覆盖复盘）
+
+### `@pytest.mark.parametrize` 优于函数内 for 循环断言
+
+多组输入/预期写成列表交给装饰器展开，pytest 会为每行生成独立测试项（`-v` 可见）：
+
+```python
+@pytest.mark.parametrize("route,expected_used", [
+    ("menu", 0), ("unknown", 0), ("error", 0), ("fallback", 1),
+])
+def test_matrix(client, monkeypatch, route, expected_used): ...
+```
+
+优势：for 循环第 2 个断言失败即中断，后面几种情况的结果看不到；parametrize 独立执行
+独立报告，一次跑完看全哪几类失败，也能单独指定跑 `[error]` 那一项调试。
+
+### 累计计数器的「退款」≠「清零」（状态序列测试抓出的真实认知坑）
+
+`used` 是累计计数，退款只是把刚扣的 1 加回，**回到本步操作前的水平**（起点 1，菜单轮
+扣到 2 再退到 1，结果仍是 1 不是 0）。所以连续序列 `正常→菜单→正常→超时` 的净 `used`
+是 `[1, 1, 2, 2]`。同时**断言「对象实际值」与「响应里的快照值」两者**：
+若漏了 `quota_status = quota_service.refund()` 重赋值，对象计数退对了但响应快照仍是扣后值，
+前端看到虚高——两套断言一起写才能同时抓「没退」和「退了没报对」。
+
+### 在 TestClient 里测「未捕获异常裸 500」的两个必备技巧
+
+1. **`client.raise_server_exceptions = False`**：TestClient 默认 True——服务端未捕获异常
+   直接以 Python 异常形式抛进测试函数（pytest 记为测试自身出错，拿不到响应对象）。
+   设 False 后测试才能像真实客户端一样收到 HTTP 500 再断言状态码/响应头。
+2. **绕开 handler 内部 try/except 制造异常**：要测「未捕获异常」，不能 patch `ask` 抛错
+   （那会被 handler 的 `except Exception` 捕获并包成已注册的 `AppError`，走的是正常
+   异常处理器通道）；应当在 `Depends` 解析阶段（如 override `get_client_ip` 抛
+   `RuntimeError`）制造异常——它发生在 handler 的 `try` 之外，才真直达最外层
+   `ServerErrorMiddleware`。此类「已知边界欠条」用 `@pytest.mark.xfail(strict=True, reason=...)`。
+
+命令行 `pytest -rxX`：`-r` 后的字母控制额外汇总打印哪些结果类别——`x` 列出预期失败
+明细，`X` 列出意外通过明细（盯欠条账本超好用，其它常用：`f` failed / `p` passed / `s` skipped）。
 
