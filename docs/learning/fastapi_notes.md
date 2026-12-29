@@ -635,6 +635,73 @@ flowchart LR
 - 搬文件后清理未使用的 import 和抄来的注释（如 status.py 里的
   「一组装ask相关的路由」）。
 
+### FastAPI 里的上下文管理器：`yield` 依赖、`AsyncExitStack` 与 `scope`
+
+**FastAPI 用上下文管理器的三个位置**：① `lifespan`（包住整个应用生命周期，`async with` 一次）；
+② **`yield` 依赖**（业务层最主要形态）；③ 框架内部的路由/响应流封装（用 `AsyncExitStack` 自动管理）。
+
+#### `yield` 依赖：裸函数带 yield 直接给 `Depends`
+
+```python
+async def get_resource(...):
+    res = await open_resource()      # yield 前：建立资源
+    try:
+        yield res                    # 交给 handler 参数的值（不用手动加 @asynccontextmanager）
+    finally:
+        await res.close()            # 收尾清理
+# handler 中：res = Depends(get_resource)
+```
+
+- **不需要手动加装饰器**：源码 `dependencies/utils.py:_solve_generator` 检查返回值，若已是
+  context manager 直接用，否则自动包 `asynccontextmanager()`（异步生成器）或
+  `contextmanager()`（同步生成器）；同步 yield 依赖还会用 `contextmanager_in_threadpool`
+  放到线程池跑，防阻塞事件循环。
+- **驱动底层是 `AsyncExitStack`**：本请求所有 `yield` 依赖按进入顺序压栈，退出时逆序依次 `__aexit__`。
+
+#### `scope` 与清理时机的精确事实（本机 FastAPI 0.168.4 源码核实）
+
+`Depends` 签名支持 `scope: Literal["function", "request", "lifespan"] | None = None`。
+`fastapi/routing.py:161-165` 骨架：
+
+```python
+async with AsyncExitStack() as request_stack:
+    async with AsyncExitStack() as function_stack:
+        response = await f(request)                 # 解析依赖 + handler
+    # 出 function_stack：scope="function" 的清理在这里（handler 后、发响应前）
+    await response(scope, receive, send)            # 真正向客户端发送响应体（含 SSE 流推完）
+# 出 request_stack：默认（scope=None/request）的清理在这里（响应发送完之后）
+```
+
+| scope | `yield` 后清理时机 | 对 SSE 流式响应的含义 |
+|---|---|---|
+| `request`（默认，utils.py:839-841） | 响应发送完后 | **SSE 流推完后才清理** |
+| `function` | handler 返回后、发响应前 | **handler 刚返回 StreamingResponse 对象就清理——流还没开始推！** |
+
+约束（utils.py:436-443）：**长命（request）不能依赖短命先退（function）**——先退栈里的资源
+在外层依赖收尾时已被关闭。
+
+#### `yield` 依赖三条铁规矩（源码实证）
+
+1. **校验 400 时依赖照样跑**：`solve_dependencies` 同时解析依赖与 body 参数，错误收进 `errors`
+   最后统一判——所以 `Depends` 入口已执行，**不能用 yield 依赖直接做扣费 `consume()`**
+   （400 请求也会先扣，得识别状态码再退款，别扭易漏）。
+2. **依赖里 `except` 不能静默吞异常**：handler 异常被 throw 回 `yield` 行后，若 `except Exception: pass`
+   不 re-raise，FastAPI 会专门抛 `FastAPIError("Response not awaited...")`（routing.py:170-175）。
+   官方合法写法只有 `try/finally` 或在 `except` 处理后再 `raise`。
+3. **默认 request 清理在响应发出后**：适合「慢慢关连接」，但**不适合计费结算**——前端先拿到
+   旧快照响应、后端才退款结算。handler 内 `async with` 在 return 前结算，能保证响应里
+   `AskOut.quota` 就是结算后的最终数字。
+
+#### `paid_turn` 为何选 handler/生成器内部的 `async with`
+
+- **入口计费时机**：进 handler 后才进 `async with`——pydantic 校验 400 根本不进块，零扣零退；
+- **非流式结算时机**：return 前结算完，响应里的额度快照就是最终值；
+- **流式结算时机**：**必须写在 SSE 生成器函数内部包住真正的 `async for` 循环**（若只写在创建
+  `StreamingResponse` 的外层 handler 函数体里，handler return 即结算、流还没推！）；
+- **解耦**：纯 Python 语法块，不依赖 FastAPI 注入容器，普通单测/脚本直接 `async with` 可用；
+- 补充对比中间件做 paid_turn 的三错位（路由/校验外先扣、看不到业务 meta 只能猜响应字符串、
+  SSE `call_next` 返回时流尚未推）——结论：**包「业务执行块」用上下文管理器，包「HTTP 请求」用中间件**。
+
 ## 14. 反代后的客户端 IP：`_client_ip` 的信任模型
 
 ### 为什么这 5 行看着简单实则关键
