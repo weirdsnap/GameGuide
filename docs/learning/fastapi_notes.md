@@ -858,6 +858,18 @@ HTTP 客户端自身的 timeout 掐断 TCP 连接，不靠 `wait_for`。所以 `
 而 FastAPI 显式 `return response` 把 `Response` 对象交回上一层；
 外层 `try { await next() } catch` 接内层异常的写法也完全通用。
 
+**生态小注（2026-12-29 查证）：Koa 现在没人用了吗？**
+不是没人用，而是「仍在维护，但新项目不再首选」：
+- Koa 仍在维护：Koa 3.0 于 2025-04-28 发布，后续已到 3.3.1（安全维护版本）；
+- 新项目首选转向 Hono / Fastify / NestJS：① Express 5 落地并原生支持 Promise 异常，
+  消解了 Koa 当年最大的差异化优势；② TS 时代 Koa 把属性挂在 `ctx` 上、类型合并繁琐，
+  Hono 支持端到端类型推导（`hc` 客户端）且用 Web 标准 Fetch `Request/Response`，
+  可跨 Node/Bun/Deno/Workers 运行，Koa 则围绕 Node `req/res` 且核心极简需自拼第三方件；
+- 真正保值的是**模型本身**：Koa 推广了 async 洋葱中间件范式，后来扩散到 Starlette/FastAPI、
+  aiohttp 等 Python 框架——学的模型跨语言跨框架通用，特定库的排名变化不重要。
+  （参考：[koajs/koa Releases](https://github.com/koajs/koa/releases)、
+  [PkgPulse 2026 框架迁移观察](https://www.pkgpulse.com/guides/decline-of-express-what-developers-switching-to-2026)）
+
 ### 标准写法逐行拆解（以 request_id 为例）
 
 ```python
