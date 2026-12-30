@@ -4,13 +4,15 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from rag_agent.multi_agent import ask  # TODO: 
+from rag_agent.multi_agent import ask  # TODO: old code
 
 from ..errors import AppError, QuotaExceeded, RateLimited
 from ..schemas import AskIn, AskOut, ErrorOut
 from ..deps import get_client_ip, get_config, get_rate_limiter, get_quota
 from ..services.rate import RateLimiter
 from ..services.quota import DailyQuota
+from ..services.quota_billing import quota_billing 
+
 
 
 NON_LLM_ROUTES = {"menu", "unknown", "error"}   # 已从 api_server.py:268 核对，原样抄来当模块常量
@@ -45,33 +47,26 @@ async def handle_ask(
     if not ok:
         raise RateLimited(msg)
 
-    allowed, quota_status = quota_service.consume()
-    if not allowed:
-        raise QuotaExceeded(
-            f"今天的 {quota_status['limit']} 个问题额度已经用完了，明天再来吧"
-        )
-    limiter.record(ip)
-
-    meta: dict = {}
     history = [m.model_dump() for m in body.history] if body.history else None
     t0 = time.time()
-    try:
-        answer = await asyncio.wait_for(
-            asyncio.to_thread(
-                ask, body.question, history=history, verbose=True, meta=meta,
-            ),
-            timeout=config["request_timeout"]
-        )
-    except TimeoutError:
-        quota_service.refund()
-        raise HTTPException(status_code=504, detail="请求处理超时，请稍后重试")
-    except Exception as e:
-        quota_service.refund()
-        raise AppError("处理请求时出错") from e
 
-    route = meta.get("route") or ""
-    if route in NON_LLM_ROUTES:
-        quota_status = quota_service.refund()        # 重新赋值成退款后的快照
+    #
+    meta: dict = {}
+    async with quota_billing(quota_service, meta) as bill:
+        try:
+            limiter.record(ip)                      # 注意：能进这一行，说明 consume 已经成功了！
+            answer = await asyncio.wait_for(
+                asyncio.to_thread(
+                    ask, body.question, history=history, verbose=True, meta=meta,
+                ),
+                timeout=config["request_timeout"]
+            )
+        except TimeoutError:
+            raise HTTPException(status_code=504, detail="请求处理超时，请稍后重试")
+        except Exception as e:
+            raise AppError("处理请求时出错") from e
+
+    quota_status = bill.quota_status # 生命周期持续
 
     res = AskOut(
         answer=answer,
