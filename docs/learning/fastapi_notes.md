@@ -332,6 +332,43 @@ except Exception:
 - 改完**重启 uvicorn 再验证**（实测踩过：磁盘已改 `RateLimited`，未重启进程
   返回的 429 `code` 仍是旧的 `"quota_exceeded"`）。
 
+#### §9-A 异常处理器里不能用 `Depends` 注入——要抽普通函数
+
+异常处理器的调用由 Starlette 的 `ExceptionMiddleware` / `ServerErrorMiddleware` 在捕获异常后
+**直接调用 `await handler(request, exc)`**——只传 `(request, exc)` 两个参数，**不经过 FastAPI 的
+`solve_dependencies`（依赖注入容器只在路由 handler 的参数解析阶段运行）**。同理中间件
+`(request, call_next)`、后台任务也不能靠 `Depends` 自动注入。
+
+因此若在异常处理器签名写 `rid: str = Depends(get_x)`，FastAPI 不会替你解析，只会把默认值
+`Depends(...)` **参数对象本身**塞进 `rid`（拿到的是一个 `Depends` 实例而不是字符串）。
+
+正确做法：抽**普通辅助函数**显式调用（参数要什么自己传，不依赖注入框架）：
+
+```python
+def error_response(request: Request, status_code: int, error: str, code: str) -> JSONResponse:
+    rid = getattr(request.state, "request_id", None)
+    headers = {"X-Request-Id": rid} if rid else {}
+    body = ErrorOut(error=error, code=code, request_id=rid)
+    return JSONResponse(status_code=status_code, content=body.model_dump(), headers=headers)
+# 四个异常处理器各自一行 return error_response(...) —— 统一后内层/外层都显式带 X-Request-Id，
+# 内层即使与中间件重复写同一个 header 也是幂等无害（赋的是同一个值）。
+```
+
+#### §9-B `response_model` vs `responses={...}` vs 手动返回 `JSONResponse`
+
+三个东西分属两条完全独立的通道，不要混：
+
+- **运行时的 `JSONResponse` 直通**：handler 或异常处理器一旦直接返回 `Response` 对象（含子类
+  `JSONResponse`），FastAPI **原样发送，跳过 `response_model` 校验/过滤/序列化流水线**——
+  所以 `response_model=AskOut` 只管成功路径的返回值，异常处理器手动 JSONResponse 不受它管。
+- **`responses={500: {"model": ErrorOut}}` 是纯文档声明（OpenAPI）**：FastAPI 运行时**不会**拿它
+  校验你返回的 `JSONResponse`；唯一「感知到」它的消费者是 **`/openapi.json` 和 `/docs`（Swagger UI）**
+  （以及用 OpenAPI 生成 TS 类型/客户端代码的工具）——在文档里展示「500 响应体 schema 是 ErrorOut」。
+- **为什么手动返回 JSONResponse 反而更需要写 `responses={}`**：正因为手动 JSONResponse 绕过了
+  流水线，框架无法从返回值推断出「500 时返回什么结构」，只能靠你在 `responses={}` 里明确告诉文档。
+
+## 17. 沙箱代码与注释体检待办清单（2026-12-30 记录）
+
 ## 10. Lifespan：应用的装配与拆解
 
 ```mermaid
@@ -1091,7 +1128,58 @@ flowchart TD
    没有 BaseHTTPMiddleware 的流包装层开销、可处理更底层场景；常规接口中间件用
    `@app.middleware("http")` 足够，先精通这一种。
 
-## 17. 概念速查
+## 17. 沙箱代码与注释体检待办清单（2026-12-30 记录）
+
+基线：沙箱 `30 passed`、主套件 `615 passed / 24 skipped / 1 xfailed`。
+架构评估结论：方案 B（`quota_billing` 管退钱、handler 零 try/except、`errors.py` 管错误 JSON）
+方向合理，复用性和分层好。需知情的三个权衡：① 错误响应形状对读 handler 的人变隐式（去 errors.py
+看注册表），需靠 `responses={}` 补文档；② 真代码 bug 也会被 `Exception` 兜底包成友好文案，
+必须看服务端 `logger` 日志排查，不能只看前端文案猜；③ 超时 `to_thread` 后台线程仍在跑（同线上契约）。
+
+### A. 代码级小改（5 项）
+
+- [ ] **A1. `errors.py` 四个处理器的 headers/request_id 组装不统一**：前三个（内层
+  `ExceptionMiddleware`）没传 headers（靠中间件出站补头），后两个手动传 headers；其中
+  `TimeoutError` 处理器也在内层（手动传 headers 幂等无害），真正必须自带 headers 的只有
+  `unhandled_exception_handler`（外层 `ServerErrorMiddleware`）。解法：抽普通函数
+  `error_response(request, status_code, error, code)`（见 §9-A 补充），四个处理器统一调用。
+- [ ] **A2. 参数类型注解对齐**：`custom_exception_handler` 的 `exc: QuotaExceeded` → `exc: AppError`
+  （它注册在 `AppError` 上，`RateLimited` 也走它）；`time_out_exception_handler` 的
+  `exc: Exception` → `exc: TimeoutError`。
+- [ ] **A3. 超时不打 ERROR 级堆栈**：`time_out_exception_handler` 里 `logger.exception` 改成
+  `logger.warning("请求处理超时，%s", request.url.path)`（超时不算代码崩溃，避免刷 ERROR 告警）。
+- [ ] **A4. `@router.post(responses={...})` 补 500/504 声明**（ask.py）：加
+  `500: {"model": ErrorOut, "description": "服务器内部错误"}` 与
+  `504: {"model": ErrorOut, "description": "请求超时"}`，让 `/docs` 与 OpenAPI 完整呈现错误契约
+  （纯文档作用，见 §9-B 解释）。
+- [ ] **A5. 删掉 `ask.py` 里重复的 `NON_LLM_ROUTES` 常量**（唯一来源保留在 `quota_billing.py`）。
+- 备注（线上照搬行为，暂不改只知情）：`RateLimiter.minute_buckets` 冷门 IP 空列表键不回收，
+  长跑字典缓增；`DailyQuota._roll()` 跨天只清内存不写盘，待下次 consume/refund 才落盘。
+
+### B. 过时/误导注释清单
+
+- [ ] `errors.py` 三处 `# 中间件还没上，先留位` → 中间件已上，删掉；三处 `# 此处不能返回 Model`
+  改成准确说法「异常处理器显式构造 JSONResponse，content 用 model_dump()」；
+  删 `time_out_exception_handler` 里的 `# HTTPException(...)` 残句注释；口语便签 code 体系注释改成正式 TODO(B4)。
+- [ ] `ask.py:7` 空泛 `# TODO: old code` → 写明用途或删；删空注释 `#`；`# 生命周期持续`
+  → `# async with 退出时已完成退款结算，此处取最终快照`（或直接 `AskOut(quota=bill.quota_status)`）。
+- [ ] `status.py` router 注释「一组装ask相关的路由」→「状态与额度查询路由」。
+- [ ] `deps.py` 删掉顶部孤悬 `# lifespan 装配的在这里取`；`get_start_time` 的 monotonic TODO 改成
+  「与线上契约一致用 time.time()」；注释掉的 `resolve_session` 上方加「下一阶段 store 接入参考草稿」。
+- [ ] `quota_billing.py` 删注释掉的 `@dataclass Bill`；`# 直接finally保证退出工作` 改成
+  「块内异常会跳过 completed=True，finally 以 not completed 判定退款」；补模块/函数 docstring 与
+  `NON_LLM_ROUTES`（尤其 `error` 分支语义）注释。
+- [ ] `main.py` `root()` 标一行 `# 临时示例路由（线上 19 条契约无 /，路由验收时可移除）`。
+
+### C. 死 import 与清洁
+
+- [ ] 删未使用 import：`ask.py` 的 `HTTPException`、`AppError`；`status.py` 的 `Request`；
+  `deps.py` 的 `uuid`；`tests/fastapi_server/conftest.py` 的 `get_config`。
+- [ ] `conftest.py` 里 `# with 块才会触发 lifespan` 注释挪到 `with` 行上方。
+- [ ] **`pyproject.toml` 归属拍板**（一直未跟踪挂在工作区）：提交并同步 AGENTS.md「无 pyproject」
+  旧描述，或明确不入库。
+
+## 18. 概念速查
 - **ASGI**：异步服务器网关接口，服务器与框架间的调用契约；基于 asyncio，
   单进程可挂大量长连接（SSE/WebSocket 友好）。前身 WSGI 是同步的。
 - **uvicorn**：ASGI 服务器（pip 包），FastAPI 的事实标准搭档。
