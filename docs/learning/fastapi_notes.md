@@ -718,6 +718,46 @@ async with AsyncExitStack() as request_stack:
 （PEP 343 / 语言参考 §8.5 等价于 `try` 内普通赋值，不建块级作用域），出块后直接用
 `bill.quota_status` 即最终快照（完整依据见 `concurrency_notes.md` §2-E）。
 
+#### `quota_billing` 落地结构与 handler 重构复盘（2026-12-30，30 passed 基线）
+
+最终实现落在 `server/services/quota_billing.py`，`test_quota_billing.py` 7 条纯单测全绿；
+接入 `handle_ask` 后全目录 **30 passed** 且原有 `test_ask.py` 断言未改——达成「重构不改旧契约测试」。
+
+**重构分三层职责**：
+
+| 层 | 管什么 | 具体代码 |
+|---|---|---|
+| `quota_billing` | 只入扣、按结果结算退（异常/取消也退） | `try/yield` 前 `consume` + 超额 raise；`finally` 里 `if not completed or route in NON_LLM_ROUTES: bill.quota_status = quota_service.refund()` |
+| handler（方案 A，当前采用） | 只把底层异常换成 HTTP 类型，**不写 refund** | `try: await wait_for(...)` `except TimeoutError: raise HTTPException(504, ...)` `except Exception as e: raise AppError("处理请求时出错") from e` |
+| `errors.py` 处理器 | 接住 HTTPException / AppError 输出 ErrorOut JSON | `http_exception_handler` / `custom_exception_handler` |
+
+接力时序：`TimeoutError` → handler 换成 `HTTPException(504)` 再抛 → 飞出 `async with` 触发
+`finally`（`completed=False`）退款 → 继续飞到 `ExceptionMiddleware` 输出 504 JSON。
+后续可迁**方案 B（handler 零 try/except）**：删两处 except 让异常直接飞——配 `errors.py` 注册
+`TimeoutError` 处理器（返回 504、`code="http_504"`）+ 已有的 `Exception` 兜底（返回 500、
+`error="处理请求时出错"`、`code="internal_error"`，与旧 except AppError 输出逐字一致），
+handler 只剩纯成功路径。注意 `TimeoutError` 在内层 `ExceptionMiddleware` 命中，优先于外层
+`Exception` 兜底处理器。
+
+**三个踩坑教训（都很典型）**：
+
+1. **替换重构忘删旧路径 → 双扣费**：接入 `quota_billing` 时漏删 handler 里旧的
+   `quota_service.consume()`（和重复的第二处 `limiter.record`），curl 实测 `used` 每次 +2。
+   铁律：新组件接管旧职责时，**先确认旧代码路径彻底移除**。
+2. **`except: pass` 吞异常的连锁灾难**：`quota_billing` 内写裸 `except: pass` 后——
+   ① 连 `CancelledError` 都被截留；② 块内异常被吞 → 生成器正常结束 → `__aexit__` 判为
+   「异常已抑制」返回 True → handler 误以为成功继续走 `return AskOut(answer=answer)`，
+   而 `answer` 未赋值 → **`UnboundLocalError`**。
+   正确结构永远用 `try/finally` 不写 `except`（让异常自然穿透，`finally` 自动结算）。
+3. **`finally` 条件写反（只退成功菜单轮、异常不退）**：条件必须是
+   `not completed or route in NON_LLM_ROUTES`，不是 `if completed:` 里再判 route。
+
+**重构工作流纪律**：本次「组件自身测试还没绿 + 同时换进 handler」导致 12 条测试一起红，
+责任难分。安全网真正生效的节奏是：① 先把新组件单测改绿 → ② 再把 handler 换进去跑旧测试
+保持全绿——**每一步只让一个小范围变红、再亲手转绿**。另对照 Fowler《重构》术语：
+霰弹式修改（Shotgun Surgery：一个规则改多处 → 往内聚抽组件治，如 `quota_billing`）vs
+发散式变化（Divergent Change：一个文件被多种理由改 → 按职责拆模块治，如拆 routers/services）。
+
 - **入口计费时机**：进 handler 后才进 `async with`——pydantic 校验 400 根本不进块，零扣零退；
 - **非流式结算时机**：return 前结算完，响应里的额度快照就是最终值；
 - **流式结算时机**：**必须写在 SSE 生成器函数内部包住真正的 `async for` 循环**（若只写在创建
