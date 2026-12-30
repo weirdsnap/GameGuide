@@ -620,6 +620,17 @@ def test_matrix(client, monkeypatch, route, expected_used): ...
      生产环境 uvicorn 接住这个二次异常只记服务器日志（客户端早就收到 JSON 响应了）；
      而测试里 transport 读到 `raise_server_exceptions=True` 就会接住这次二次异常并往测试函数里抛。
 
+   **补充实测（2026-12-30）：为什么 `TimeoutError` 测试默认就绿、`Exception` 兜底测试默认红？**
+   Starlette 分流判断在 `starlette/applications.py:68`：`if key in (500, Exception):`
+   ——`in` 元组按**相等判断**（类相等只看类身份），只有**精确等于 `Exception` 基类**（或 500）
+   的注册项才进外层 `ServerErrorMiddleware`；而 **`TimeoutError` 是子类但不等于 `Exception` 本体，
+   落进 `else` 走内层 `ExceptionMiddleware`（发完响应正常返回，不二次抛出）**。
+   因此 handler 改走方案 B（零 try/except）后，HTTP 层输出完全正确，但默认 TestClient 会在
+   `test_exception_refunds_quota` 里把二次 raise 扔进来导致测试红。
+   解法：直接在 `client` fixture 里统一用 `TestClient(app, raise_server_exceptions=False)`——
+   所有契约测试统一按「真实客户端收到的 HTTP 响应」断言（服务端堆栈照由 `logger.exception`
+   记录），A/B 两种错误处理方案对同一组业务断言就全部通用了。
+
    两条链放一起对照，一目了然：
 
    ```mermaid
