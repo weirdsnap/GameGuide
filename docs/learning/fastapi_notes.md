@@ -452,8 +452,6 @@ Starlette 注册表 `self.exception_handlers` 在打包时拆成两份（`applic
 
 内层 `_exception_handler.py` 和外层 `errors.py` 都有同一个保护：一旦响应头/流已经开始发给客户端（`response_started=True`，如 SSE 推到一半才出错），**不能再替换响应体重新发 JSON**（否则一个流里前半截是 SSE、后半截拼个 JSON 数据就毁了）——只能原样把异常抛出结束连接。这也是流式错误在连上之后必须走 `data: {"type":"error"}` 事件而不能靠异常处理器回 JSON 的底层原因。
 
-## 17. 沙箱代码与注释体检待办清单（2026-12-30 记录）
-
 ## 10. Lifespan：应用的装配与拆解
 
 ```mermaid
@@ -1221,46 +1219,26 @@ flowchart TD
 看注册表），需靠 `responses={}` 补文档；② 真代码 bug 也会被 `Exception` 兜底包成友好文案，
 必须看服务端 `logger` 日志排查，不能只看前端文案猜；③ 超时 `to_thread` 后台线程仍在跑（同线上契约）。
 
-### A. 代码级小改（5 项）
+### 已完成（同日核对：沙箱 30 passed，主套件 615 passed 保持全绿）
 
-- [ ] **A1. `errors.py` 四个处理器的 headers/request_id 组装不统一**：前三个（内层
-  `ExceptionMiddleware`）没传 headers（靠中间件出站补头），后两个手动传 headers；其中
-  `TimeoutError` 处理器也在内层（手动传 headers 幂等无害），真正必须自带 headers 的只有
-  `unhandled_exception_handler`（外层 `ServerErrorMiddleware`）。解法：抽普通函数
-  `error_response(request, status_code, error, code)`（见 §9-A 补充），四个处理器统一调用。
-- [ ] **A2. 参数类型注解对齐**：`custom_exception_handler` 的 `exc: QuotaExceeded` → `exc: AppError`
-  （它注册在 `AppError` 上，`RateLimited` 也走它）；`time_out_exception_handler` 的
-  `exc: Exception` → `exc: TimeoutError`。
-- [ ] **A3. 超时不打 ERROR 级堆栈**：`time_out_exception_handler` 里 `logger.exception` 改成
-  `logger.warning("请求处理超时，%s", request.url.path)`（超时不算代码崩溃，避免刷 ERROR 告警）。
-- [ ] **A4. `@router.post(responses={...})` 补 500/504 声明**（ask.py）：加
-  `500: {"model": ErrorOut, "description": "服务器内部错误"}` 与
-  `504: {"model": ErrorOut, "description": "请求超时"}`，让 `/docs` 与 OpenAPI 完整呈现错误契约
-  （纯文档作用，见 §9-B 解释）。
-- [ ] **A5. 删掉 `ask.py` 里重复的 `NON_LLM_ROUTES` 常量**（唯一来源保留在 `quota_billing.py`）。
-- 备注（线上照搬行为，暂不改只知情）：`RateLimiter.minute_buckets` 冷门 IP 空列表键不回收，
-  长跑字典缓增；`DailyQuota._roll()` 跨天只清内存不写盘，待下次 consume/refund 才落盘。
+- [x] A1 抽 `error_response` 公共函数，五个异常处理器统一调用（内外层都显式带 `X-Request-Id` 头，幂等）；
+- [x] A2 注解对齐（`exc: AppError` / `exc: TimeoutError`）；
+- [x] A3 超时改 `logger.warning`；A4 `responses=` 补齐 500/504；A5 删 `ask.py` 的重复 `NON_LLM_ROUTES`；
+- [x] 注释清理：errors.py 过时注释、ask.py 旧 TODO/空注释/快照注释、main.py 删临时 `root()`（`/` 恢复 404 符合契约）、
+  quota_billing finally 注释、deps.py 顶部孤悬注释与 store 草稿标注；
+- [x] `client` fixture 使用 `TestClient(app, raise_server_exceptions=False)`。
 
-### B. 过时/误导注释清单
+### 剩余小尾巴（下次顺手清这几处即可提交）
 
-- [ ] `errors.py` 三处 `# 中间件还没上，先留位` → 中间件已上，删掉；三处 `# 此处不能返回 Model`
-  改成准确说法「异常处理器显式构造 JSONResponse，content 用 model_dump()」；
-  删 `time_out_exception_handler` 里的 `# HTTPException(...)` 残句注释；口语便签 code 体系注释改成正式 TODO(B4)。
-- [ ] `ask.py:7` 空泛 `# TODO: old code` → 写明用途或删；删空注释 `#`；`# 生命周期持续`
-  → `# async with 退出时已完成退款结算，此处取最终快照`（或直接 `AskOut(quota=bill.quota_status)`）。
-- [ ] `status.py` router 注释「一组装ask相关的路由」→「状态与额度查询路由」。
-- [ ] `deps.py` 删掉顶部孤悬 `# lifespan 装配的在这里取`；`get_start_time` 的 monotonic TODO 改成
-  「与线上契约一致用 time.time()」；注释掉的 `resolve_session` 上方加「下一阶段 store 接入参考草稿」。
-- [ ] `quota_billing.py` 删注释掉的 `@dataclass Bill`；`# 直接finally保证退出工作` 改成
-  「块内异常会跳过 completed=True，finally 以 not completed 判定退款」；补模块/函数 docstring 与
-  `NON_LLM_ROUTES`（尤其 `error` 分支语义）注释。
-- [ ] `main.py` `root()` 标一行 `# 临时示例路由（线上 19 条契约无 /，路由验收时可移除）`。
-
-### C. 死 import 与清洁
-
-- [ ] 删未使用 import：`ask.py` 的 `HTTPException`、`AppError`；`status.py` 的 `Request`；
-  `deps.py` 的 `uuid`；`tests/fastapi_server/conftest.py` 的 `get_config`。
-- [ ] `conftest.py` 里 `# with 块才会触发 lifespan` 注释挪到 `with` 行上方。
+- [ ] **死 import 清理**（当前未使用）：
+  - `ask.py`：`from fastapi import ... HTTPException`（HTTPException 已不用）与
+    `from ..errors import AppError, QuotaExceeded, RateLimited` 里的 `AppError, QuotaExceeded`（只留 `RateLimited`）；
+  - `status.py`：`Request`；`deps.py`：顶部 `import uuid`（仅注释草稿里出现）；
+  - `tests/fastapi_server/conftest.py`：`get_config`。
+- [ ] `errors.py` `error_response` 补返回注解 `-> JSONResponse`；
+- [ ] `deps.py` `get_start_time` 上方旧 `# TODO: 更严谨的时钟是 time.monotonic()` 与新说明行重复，合并成一行；
+- [ ] `quota_billing.py` 顶部仍注释着的 `# @dataclass # class Bill` 3 行草稿删掉（可顺手补正式 docstring）；
+- [ ] `tests/fastapi_server/conftest.py` 文件末尾补换行符（当前无 EOF 换行）。
 - [ ] **`pyproject.toml` 归属拍板**（一直未跟踪挂在工作区）：提交并同步 AGENTS.md「无 pyproject」
   旧描述，或明确不入库。
 
