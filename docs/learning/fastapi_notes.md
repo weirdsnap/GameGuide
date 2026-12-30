@@ -367,6 +367,91 @@ def error_response(request: Request, status_code: int, error: str, code: str) ->
 - **为什么手动返回 JSONResponse 反而更需要写 `responses={}`**：正因为手动 JSONResponse 绕过了
   流水线，框架无法从返回值推断出「500 时返回什么结构」，只能靠你在 `responses={}` 里明确告诉文档。
 
+#### §9-C 内层 `ExceptionMiddleware` vs 外层 `ServerErrorMiddleware`（两类异常处理器的完全图解）
+
+以 A1 中「为什么前三个 handler 不写 headers 也带响应头，而 `unhandled_exception_handler` 必须自带 headers」为例，把底层机制一次讲透。
+
+**1. Starlette 中间件栈的真实组装顺序**（本机源码 `starlette/applications.py:74-82`）：
+
+```python
+middleware = [
+    Middleware(ServerErrorMiddleware, handler=error_handler, ...),   # 列表第 0 个 → 最外层！
+    # (可选 body limit middleware)
+    *self.user_middleware,                                           # 你的 @app.middleware("http") 在这
+    Middleware(ExceptionMiddleware, handlers=exception_handlers, ...),# 列表最后 → 紧贴路由最内层！
+]
+app = self.router
+for cls, ... in reversed(middleware):   # 从列表末尾往外包 → 越靠左越在外圈
+    app = cls(app, ...)
+```
+
+得到洋葱由内到外方向：
+
+```
+客户端 → ServerErrorMiddleware → 用户中间件（request_id_middleware 在这）→ ExceptionMiddleware → 路由/pydantic/handler
+```
+
+**2. 异常如何被分到两层（靠注册时拆表 + 内层查不到 Exception）**
+
+Starlette 注册表 `self.exception_handlers` 在打包时拆成两份（`applications.py:67-72`）：
+
+| 注册项 | 放进哪张表 | 谁调用它 |
+|---|---|---|
+| **`Exception`（精确基类）或状态码 `500`**（`if key in (500, Exception)`） | `error_handler`（单槽位变量） | 外层 `ServerErrorMiddleware` |
+| **其余一切**：`HTTPException`/`StarletteHTTPException`（含框架 404）、`RequestValidationError`（校验）、`AppError` 及子类 `QuotaExceeded`/`RateLimited`、`TimeoutError`（是子类但不等于 `Exception`） | `exception_handlers` dict | 内层 `ExceptionMiddleware` |
+
+关键推论：**内层 `exception_handlers` 表里根本没有 `Exception` 键**——所以未捕获的 `RuntimeError` 在内层即使沿 MRO 往上找到顶也匹配不到处理器，内层只能放弃并向外 `raise`。
+
+内层匹配规则（`_exception_handler.py`）：先精确匹配 `type(exc)`，再沿 MRO 找最近父类（所以注册 `AppError` 自动覆盖全部子类；注册 `StarletteHTTPException` 同时覆盖 `fastapi.HTTPException` 与框架 404）。
+
+**3. 两条执行轨迹逐帧对比**
+
+**路径 A：内层异常（如 `QuotaExceeded` 429 / 校验错 400 / 超时 `TimeoutError` 504）**
+
+```
+1. handler / 依赖 抛异常
+2. 立刻被【内层 ExceptionMiddleware】接住——异常根本还没飞出内层！
+3. 内层调用你的 xxx_handler(request, exc) → 返回一个 JSONResponse 对象
+4. ExceptionMiddleware 像普通 handler 一样把这个 Response 对象「正常发出/返回」
+   → 穿过用户中间件（request_id 中间件的 call_next 拿到 Response，后半段正常执行）
+   → request_id 中间件执行 response.headers["X-Request-Id"] = rid 并 return
+5. 客户端收到响应。全程没有任何未处理异常往外抛，中间件后半段一定跑得到。
+```
+⇒ 内层 handler **不写 headers 也会有 `X-Request-Id` 响应头**（由中间件补）；body 里的 `request_id` 由 `getattr(request.state, ...)` 读取（中间件前半段已写入）。
+
+**路径 B：外层异常（未注册的 `RuntimeError` 等未捕获异常）**
+
+```
+1. handler / Depends 解析阶段抛 RuntimeError
+2. 内层 ExceptionMiddleware 查表：没有精确类，MRO 链上也没有（表内无 Exception）→ 直接 raise！
+3. 异常向上穿过 request_id 中间件：await call_next(request) 这一行【直接 raise 异常】
+   → 中间件后半段（response.headers[...] = rid 与 return response）被整段跳过！
+4. 落到最外层 ServerErrorMiddleware（它包在你的中间件外面）的 except Exception 里：
+   ① 调用你的 Exception 兜底 handler(request, exc) → 拿到 JSONResponse
+   ② 如果响应还没开始发送（if not response_started）→ 直接把这个 Response 发给客户端
+      ——它是外壳，它发的响应直接往外递给客户端，【不会逆流回来穿一遍你的中间件】！
+   ③ 然后【故意再次 raise exc】（源码注释："We always continue to raise the exception.
+      This allows servers to log the error, or allows test clients to optionally raise..."）
+      → 真实 HTTP 客户端在②里早已收完响应不受影响；uvicorn 接住③记服务器日志；
+        TestClient 只在 raise_server_exceptions=False 时吞掉③把②的结果交给你。
+```
+⇒ 外层 handler 的 **body 里 `request_id` 照样有值**，因为 `request.state` 存在共享的 `scope["state"]` 里——中间件**前半段**写入的值不会因为后半段没跑而消失（`Request` 只是 `scope` 的包装）；但**响应头**如果外层 handler 自己不写 `headers`，就没人补了（中间件后半段已被跳过，而中间件又在它内层）。
+
+**4. 为什么 A1 抽统一 `error_response` 函数后两边都对**
+
+统一让 `error_response` 显式在 `JSONResponse(headers={"X-Request-Id": rid})` 里带响应头：
+
+| | 路径 A（内层 handler） | 路径 B（外层 handler） |
+|---|---|---|
+| 自带 `X-Request-Id` 头的作用 | 与随后中间件再赋一次**同一个 `rid`**，幂等重复赋值，无副作用 | **救命的**：中间件后半段不会跑，就靠这行让响应有头 |
+| `ErrorOut.request_id` 来源 | `request.state`（中间件前半段已写） | 同一个 `request.state`（仍在） |
+
+所以统一抽取后，五个错误响应都满足「body 与响应头带同一个 `request_id`」且代码完全对称。
+
+**5. 附：`response_started` 保护（对流式很重要，提前知情）**
+
+内层 `_exception_handler.py` 和外层 `errors.py` 都有同一个保护：一旦响应头/流已经开始发给客户端（`response_started=True`，如 SSE 推到一半才出错），**不能再替换响应体重新发 JSON**（否则一个流里前半截是 SSE、后半截拼个 JSON 数据就毁了）——只能原样把异常抛出结束连接。这也是流式错误在连上之后必须走 `data: {"type":"error"}` 事件而不能靠异常处理器回 JSON 的底层原因。
+
 ## 17. 沙箱代码与注释体检待办清单（2026-12-30 记录）
 
 ## 10. Lifespan：应用的装配与拆解
