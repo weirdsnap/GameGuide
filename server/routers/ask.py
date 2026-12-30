@@ -4,7 +4,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from rag_agent.multi_agent import ask  # TODO: old code
+from rag_agent.multi_agent import ask  # TODO(后续阶段): 统一接 ask/ask_stream 的正式调用封装
 
 from ..errors import AppError, QuotaExceeded, RateLimited
 from ..schemas import AskIn, AskOut, ErrorOut
@@ -12,10 +12,6 @@ from ..deps import get_client_ip, get_config, get_rate_limiter, get_quota
 from ..services.rate import RateLimiter
 from ..services.quota import DailyQuota
 from ..services.quota_billing import quota_billing 
-
-
-
-NON_LLM_ROUTES = {"menu", "unknown", "error"}   # 已从 api_server.py:268 核对，原样抄来当模块常量
 
 
 router = APIRouter()          # 一组装ask相关的路由，一组api都可以挂到一个router上
@@ -26,6 +22,8 @@ router = APIRouter()          # 一组装ask相关的路由，一组api都可以
     responses={
         400: {"model": ErrorOut, "description": "请求不合法"},
         429: {"model": ErrorOut, "description": "限速或额度用尽"},
+        500: {"model": ErrorOut, "description": "处理请求时出错"},
+        504: {"model": ErrorOut, "description": "请求处理超时，请稍后重试"},
     },
 )
 async def handle_ask(
@@ -50,23 +48,17 @@ async def handle_ask(
     history = [m.model_dump() for m in body.history] if body.history else None
     t0 = time.time()
 
-    #
     meta: dict = {}
     async with quota_billing(quota_service, meta) as bill:
-        try:
-            limiter.record(ip)                      # 注意：能进这一行，说明 consume 已经成功了！
-            answer = await asyncio.wait_for(
-                asyncio.to_thread(
-                    ask, body.question, history=history, verbose=True, meta=meta,
-                ),
-                timeout=config["request_timeout"]
-            )
-        except TimeoutError:
-            raise HTTPException(status_code=504, detail="请求处理超时，请稍后重试")
-        except Exception as e:
-            raise AppError("处理请求时出错") from e
+        limiter.record(ip)                      # 注意：能进这一行，说明 consume 已经成功了！
+        answer = await asyncio.wait_for(
+            asyncio.to_thread(
+                ask, body.question, history=history, verbose=True, meta=meta,
+            ),
+            timeout=config["request_timeout"]
+        )
 
-    quota_status = bill.quota_status # 生命周期持续
+    quota_status = bill.quota_status # async with 退出时已完成退款结算，此处取最终快照
 
     res = AskOut(
         answer=answer,

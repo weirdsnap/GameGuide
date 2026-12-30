@@ -8,7 +8,7 @@ from ..deps import get_quota, get_version, get_start_time
 
 from ..schemas import StatusOut, QuotaOut
 
-router = APIRouter()          # 一组装ask相关的路由，一组api都可以挂到一个router上
+router = APIRouter()          # 一组装status相关的路由，一组api都可以挂到一个router上
 
 @router.get("/api/status", response_model=StatusOut)
 async def handle_status(

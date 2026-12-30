@@ -5,9 +5,9 @@ from fastapi import Depends, Request
 from .services.rate import RateLimiter
 from .services.quota import DailyQuota
 
- # lifespan 装配的在这里取
 
 def get_quota(request: Request) -> DailyQuota:
+    # lifespan 装配的在这里取
     return request.app.state.quota
 
 def get_rate_limiter(request: Request) -> RateLimiter:
@@ -15,6 +15,7 @@ def get_rate_limiter(request: Request) -> RateLimiter:
 
 def get_start_time(request: Request) -> float:
     # TODO: 更严谨的时钟是 time.monotonic()
+    # 当前与线上契约一致使用 time.time()（monotonic 更准但会与 uptime 旧口径差异）
     return request.app.state.start_time
 
 def get_version(request: Request) -> str:
@@ -36,6 +37,7 @@ def get_client_ip(
     client = forwarded.split(",", 1)[0].strip()
     return client or remote
 
+# ===== 下一阶段 store 接入时的参考草稿 =====
 # def resolve_session(body: dict) -> tuple[str | None, str | None]:
 #     """解析本轮身份，返回 (client_id, session_id)。
 

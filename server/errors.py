@@ -28,61 +28,57 @@ class RateLimited(AppError):
     status_code = 429
     code = "rate_limited"
 
-async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+
+def error_response(
+        request: Request,
+        status_code: int,
+        error: str,
+        code: str
+    ) -> JSONResponse:
+    rid = getattr(request.state, "request_id", None)  # request.state 可能还没有request_id属性
+    headers = {"X-Request-Id": rid} if rid else {}  # 注意：headers 的值不能为 None，所以没 rid 就不传
+    # 使用ErrorOut保证契约格式
     response_body = ErrorOut(
-        code=f"http_{exc.status_code}",  # 先机械映射，后面需要再细分
-        error=str(exc.detail), # detail 可能是任意类型，统一成 str
-        request_id=getattr(request.state, "request_id", None),  # 中间件还没上，先留位
+        error=error,
+        code=code,
+        request_id=rid,
     )
-    # 此处不能返回 Model
+    # 异常处理器显式返回 JSONResponse，序列化用 model_dump()
     return JSONResponse(
-        status_code=exc.status_code,
-        content=response_body.model_dump()
+        status_code=status_code,
+        content=response_body.model_dump(),
+        headers=headers
     )
+
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    
+    return error_response(
+        request, 
+        exc.status_code, 
+        str(exc.detail), # detail 可能是任意类型，统一成 str
+        f"http_{exc.status_code}"  # 先机械映射，后面需要再细分
+    )
+
 
 async def field_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     
     message = "Validation errors:"
     for error in exc.errors():
         message += f"\nField: {error['loc']}, Error: {error['msg']}"
-    response_body = ErrorOut(
-        code="http_400",
-        error=message,
-        request_id=getattr(request.state, "request_id", None),  # 中间件还没上，先留位
-    )
-    # 此处不能返回 Model
-    return JSONResponse(
-        status_code=400,
-        content=response_body.model_dump()
-    )
-
-async def custom_exception_handler(request: Request, exc: QuotaExceeded) -> JSONResponse:
-    response_body = ErrorOut(
-        code=exc.code,  # 我觉得还是有必要再设计一下code体系的， B4 阶段实现
-        error=exc.error,  # error 内容
-        request_id=getattr(request.state, "request_id", None),  # 中间件还没上，先留位
-    )
-    # 此处不能返回 Model
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=response_body.model_dump()
-    )
+    return error_response(request, 400, message, "http_400")
+    
+async def custom_exception_handler(request: Request, exc: AppError) -> JSONResponse:
+    logger.warning("请求处理异常，%s", request.url.path)
+    # TODO(B4): code 与 phase1 语义码表对齐（如 quota_exhausted / bad_request）
+    return error_response(request, exc.status_code, exc.error, exc.code)
+    
+async def time_out_exception_handler(request: Request, exc: TimeoutError) -> JSONResponse:
+    logger.warning("请求处理超时，%s", request.url.path)
+    return error_response(request, 504, "请求处理超时，请稍后重试", "http_504")
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.exception("未捕获异常: %s", exc)
-    rid = getattr(request.state, "request_id", None)  # request.state 可能还没有request_id属性
-    headers = {"X-Request-Id": rid} if rid else {}  # 注意：headers 的值不能为 None，所以没 rid 就不传
-    response_body = ErrorOut(
-        error="处理请求时出错",
-        code="internal_error",
-        request_id=rid,
-    )
-    return JSONResponse(
-        status_code=500,
-        content=response_body.model_dump(),
-        headers=headers,
-    )
-
+    return error_response(request, 500, "处理请求时出错", "internal_error")
 
 def register_exception_handlers(app):
     """注册异常处理函数"""
@@ -90,5 +86,7 @@ def register_exception_handlers(app):
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, field_exception_handler)
     app.add_exception_handler(AppError, custom_exception_handler)
+    
+    app.add_exception_handler(TimeoutError, time_out_exception_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
 

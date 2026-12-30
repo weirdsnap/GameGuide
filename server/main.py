@@ -41,10 +41,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 register_exception_handlers(app)
 
-@app.get("/")
-async def root():
-    return {"message": "Hello World"}
-
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
      # ── 前半段：请求进 handler 之前执行 ──

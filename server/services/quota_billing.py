@@ -30,7 +30,8 @@ async def quota_billing(quota_service: DailyQuota, meta: dict):
         b = SimpleNamespace(quota_status=quota_status)
         yield b
         completed = True
-    # 直接finally保证退出工作
+    # finally 兜底结算：块内抛异常时跳过 completed=True
+    # 这里以 completed==False 判定退款
     finally:
         route = meta.get("route") or ""
         if not completed or route in NON_LLM_ROUTES:
