@@ -733,11 +733,21 @@ async with AsyncExitStack() as request_stack:
 
 接力时序：`TimeoutError` → handler 换成 `HTTPException(504)` 再抛 → 飞出 `async with` 触发
 `finally`（`completed=False`）退款 → 继续飞到 `ExceptionMiddleware` 输出 504 JSON。
-后续可迁**方案 B（handler 零 try/except）**：删两处 except 让异常直接飞——配 `errors.py` 注册
-`TimeoutError` 处理器（返回 504、`code="http_504"`）+ 已有的 `Exception` 兜底（返回 500、
-`error="处理请求时出错"`、`code="internal_error"`，与旧 except AppError 输出逐字一致），
-handler 只剩纯成功路径。注意 `TimeoutError` 在内层 `ExceptionMiddleware` 命中，优先于外层
-`Exception` 兜底处理器。
+后续可迁**方案 B（handler 零 try/except，已于同日落地验证 HTTP 行为正确）**：删两处 except
+让异常直接飞——配 `errors.py` 注册 `TimeoutError` 处理器（返回 504、`code="http_504"`）+
+已有的 `Exception` 兜底（返回 500、`error="处理请求时出错"`、`code="internal_error"`，
+与旧 except AppError 输出逐字一致），handler 只剩纯成功路径。`errors.py` 的
+`time_out_exception_handler` 里可顺带用 `logger.exception`/`logger.warning` 记超时日志。
+注意分流差异：`starlette/applications.py:68` 用 `if key in (500, Exception):` 精确分流——
+`TimeoutError`（子类不等于 `Exception`）进**内层 `ExceptionMiddleware`**（不二次 raise），
+`Exception` 本体才进**外层 `ServerErrorMiddleware`**（发完响应二次 raise，见 pytest_notes §13）。
+因此 handler 零 try/except 后 HTTP 层输出完全正确，pytest 里只有 `client` fixture 需要
+`TestClient(app, raise_server_exceptions=False)` 才能按客户端视角断言那条 `Exception` 兜底 500。
+
+**排查时的 `curl` 纪律：用 `curl -sS` 不用 `curl -s`**。`-s` 会把连接拒绝错误也静默吞掉——
+进程没启动（未监听 8000 端口）时屏幕完全空白，极易误判成「接口返回奇怪」。`-sS` 关掉进度条
+但保留 `curl: (7) Failed to connect...` 错误提示，一眼区分「服务没起」和「业务返回不对」。
+排查顺序先 `ps aux | grep server.main` / `curl 127.0.0.1:8000/api/status` 确认进程活着。
 
 **三个踩坑教训（都很典型）**：
 
