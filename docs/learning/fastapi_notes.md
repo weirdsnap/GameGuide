@@ -1066,6 +1066,61 @@ dict 叫 `quota_status`。完整歧义分析与 v2 展望记在设计债里，�
 避免 `set_db_path` 改模块全局），把容错壳收进类方法里，再挂 `app.state.store` →
 `get_store` → `resolve_session` 依赖 → begin/finish/discard（与退款分支同一生命周期）。
 
+### store 第一刀：`SessionStore` 组件契约与知识要点（测试先行）
+
+分两刀接入 store：**第一刀（当前）先做纯 Python 组件 `SessionStore`（`server/services/session_store.py`）
++ 纯单测 7 条（全绿后再做第二刀）**；第二刀再把实例挂进 lifespan → `app.state.store` → `deps.py` →
+`handle_ask`（旧测试保持全绿）。骨架与测试已由 2026-12-30 会话备好，实现由用户完成。
+
+#### store.py 底层机制（读 `src/rag_agent/store.py` 核实）
+
+- **每次调用新开连接、用完即关**（`_connect`）：配 `journal_mode=WAL`、`busy_timeout=5000`、
+  `synchronous=NORMAL`。优点：Python `sqlite3` 默认 `check_same_thread=True` 禁止跨线程共用连接，
+  每次现开连接天然避开跨线程共享错误；单进程低 QPS 下开销足够小。
+- **多语句原子操作显式开事务**：`begin_turn` 用 `BEGIN IMMEDIATE` 包住「查 `COALESCE(MAX(seq),0)+1`
+  分配轮次序号 → 插入 `answer=NULL` 占位行 → 更新会话 `last_active` → `COMMIT`」，失败 `ROLLBACK`；
+  任何失败统一抛 `store.StoreError`。
+- **显式 `db_path=` 参数**：store 所有公开函数都带 `db_path=None` 参数——封装层每次传 `self.db_path`，
+  **不要调 `store.set_db_path()` 改模块全局**（避免测试/多实例互相污染）。
+- **软删与读时过期（不物理删数据）**：
+  - `discard_turn` 只是 `UPDATE turns SET discarded=1`，行还在库里；`session_rows` 与 `session_turns`
+    查询都带 `discarded=0` 过滤；
+  - `session_rows` 的 `answer_missing` 字段：库里 `answer IS NULL`（还没答完/断连）为 `True`；
+    `answer` 超过可见窗口（默认 3 天 `VISIBLE_ANSWER_DAYS`）也会被置 `None` 但 `answer_missing=False`
+    （前端对「没答完」与「已过期」显示不同文案；库里原文保留）；
+  - `session_turns`（给模型上下文用）只取 `answer IS NOT NULL AND discarded=0` 最近 `limit_turns` 轮，
+    展开为 `[{"role":"user",...},{"role":"assistant",...}]`（正序），超字符预算从旧往新丢整轮。
+- **完成轮数只在 `finish_turn` 计**：`begin_turn` 占位不动 `n_turns`/`title`/`game`；`finish_turn`
+  才把 `n_turns + 1`、`title=COALESCE(title, question[:40])`、game 等写入；**已被 discard 的行再调
+  `finish_turn` 会直接空操作**（源码有保护）。`n_turns` 因此不会含菜单轮。
+- **两个集合别混**：`NON_LLM_ROUTES = {"menu", "unknown", "error"}`（**退款**用）vs
+  `DISCARD_ROUTES = {"menu", "unknown"}`（**不进用户历史**用）。**`error` 轮退钱但保留在会话历史里**
+  （用户刷新后看得到自己问过与系统提示）——第二刀接 handler 时遵循：先判 `NON_LLM`（已由 quota_billing
+  管钱）+ 判 `DISCARD`（菜单/unknown 调 `discard_turn`，其余含 error 调 `finish_turn`）。
+
+#### 容错降级哲学（与 quota_billing 正好对照）
+
+存储是「增强便利功能」，**存储坏了绝不能变成 5xx**（`store.py` 模块 docstring 约定）。所以本层捕
+`store.StoreError` 后**不向外抛**：身份解析退回 `(None, None)`（handler 走前端 history）、历史装配
+退回 `fallback`、写轮次只记 `logger.warning`。这与 `quota_billing`（超额 429、异常退款）分工相反相成。
+为了测试能 monkeypatch 或真实故障注入底层 store 函数，实现里建议 `from rag_agent import store` 后写
+`store.xxx(...)` 调用（而非 `from rag_agent.store import xxx` 固定局部引用）。
+
+#### `SessionStore` 接口契约表
+
+| 方法 | 契约 |
+|---|---|
+| `init() -> bool` | `store.init_db(self.db_path)` 成功返回 True；捕 `StoreError` 记 warning 返回 False |
+| `resolve_session(client_id, session_id) -> (cid, sid)` | `raw_cid/raw_sid` 先 strip；有 `raw_sid` 且 `store.get_session` 存在且（`raw_cid` 为空 或 `row['client_id']==raw_cid`）→ `touch_session` 并返回 **`(row['client_id'], raw_sid)`**（未带 cid 时返回会话归属的原 cid，避免每次生成新 cid 导致下轮对不上）；否则 `cid = raw_cid or uuid.uuid4().hex`、`new_sid = uuid4().hex` 调 `store.ensure_session` 后返回；捕 `StoreError` 返回 `(None, None)` |
+| `history(session_id, fallback) -> list[dict]` | `not self.history_enabled` 或 `not session_id` → `fallback or []`；否则 `store.session_turns(session_id, limit_turns=self.max_turns, max_chars=self.max_chars, db_path=...)`，捕 `StoreError` 返回 `fallback or []` |
+| `begin_turn(session_id, turn_id, question) -> None` | `not session_id` 直接 return；调 `store.begin_turn(..., db_path=...)`，捕 `StoreError` 记 warning |
+| `finish_turn(turn_id, answer, meta, elapsed_ms) -> None` | `not turn_id` 直接 return；调 `store.finish_turn(turn_id=..., answer=..., route=meta.get("route"), game=meta.get("game"), progress_level=meta.get("progress_level"), progress_source=meta.get("progress_source"), tokens_in=int(meta.get("tokens_in") or 0), tokens_out=int(meta.get("tokens_out") or 0), tool_calls=int(meta.get("tool_calls") or 0), elapsed_ms=elapsed_ms, db_path=...)`，捕 `StoreError` 记 warning |
+| `discard_turn(turn_id) -> None` | `not turn_id` 直接 return；调 `store.discard_turn(turn_id=..., db_path=...)`，捕 `StoreError` 记 warning |
+
+**故障注入测试技巧（零 mock）**：往 tmp 路径写一个内容为普通垃圾字节的 `.db` 文件，`sqlite3.connect`
+连上后在 PRAGMA / SQL 阶段会抛 `sqlite3.DatabaseError: file is not a database`，被 store 包成 `StoreError`——
+真实触发底层所有错误分支，无需 mock 任何函数。同时测试里直接用 `sqlite3.connect` 查物理行总数验证软删未物理删。
+
 ### 超时相关：await / to_thread / wait_for 的分工
 
 `wait_for` 和 `await` **不是二选一**：`asyncio.wait_for(coro, timeout=...)` 返回的
