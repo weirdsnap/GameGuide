@@ -654,3 +654,18 @@ def test_matrix(client, monkeypatch, route, expected_used): ...
 命令行 `pytest -rxX`：`-r` 后的字母控制额外汇总打印哪些结果类别——`x` 列出预期失败
 明细，`X` 列出意外通过明细（盯欠条账本超好用，其它常用：`f` failed / `p` passed / `s` skipped）。
 
+### 纯业务异步组件测试：零 HTTP 开销三件套（quota_billing 实例）
+
+测一个异步上下文管理器等纯业务组件时，不开 `TestClient`、不依赖 `client` fixture 更快更准：
+
+1. **普通同步 `def test_...` 内套 `asyncio.run(scenario())`**：无需 `pytest-asyncio` 插件，
+   每测试独立新事件循环；
+2. **Spy 子类记方法调用次数，防「结果数字巧合掩盖行为错误」**：
+   例如 `limit=0` 的计数器即使被误调了 `refund()`，`max(0, count - n)` 算出来 `count` 仍是 0——
+   只断言 `count == 0` 抓不到误退款！写 `class SpyQuota(DailyQuota)` 重写 `refund` 累加
+   `self.refund_calls`（等价简化版 Mock 的调用计数），断言 `q.refund_calls == 0`
+   （超额未扣费绝不该退款）或 `== 1`（防异常分支重复退款）；
+3. **直接测 `asyncio.CancelledError` 穿透**：块内手动 `raise asyncio.CancelledError()`，
+   外层 `with pytest.raises(asyncio.CancelledError):` 接住，同时断言已退款——
+   一条测试钉死「取消异常不是 `Exception` 子类也不漏退、且不被吞掉继续向上抛」两条性质。
+

@@ -703,6 +703,21 @@ async with AsyncExitStack() as request_stack:
 > 即捕获一切非正常退出（含 BaseException 取消），原异常自然继续抛出不需手动重抛。
 > consume/超额 raise 放在 `try` 之前，保证超限拒绝时不进 `finally`、不多调 `refund()`。
 
+**yield 句柄 `bill` 的载体怎么选**（三选一，要求 `bill.quota_status` 可被 finally 重新赋值）：
+
+| | `types.SimpleNamespace` | `namedtuple` | `@dataclass` |
+|---|---|---|---|
+| 本质 | 普通对象，属性存 `__dict__`（类似 `self.__dict__.update(**kw)`） | 元组 `tuple` 子类 | 装饰器自动产 `__init__`/`__repr__` 的普通类 |
+| 属性访问 / 下标 / 解包 | 仅 `obj.a` | `obj.a`、`obj[0]`、`a, b = obj` 都可 | `obj.a` |
+| **属性事后可改** | 可 | **不可**（元组不可变，`obj.a=...` 抛 AttributeError） | 默认可改（`frozen=True` 则不可改） |
+| 字段声明/类型提示 | 无，任意塞键（拼错属性名不报错会新建） | 固定字段 | 显式类型标注，IDE 补全/静态检查最友好 |
+
+结论：**需要后面重新赋值 `bill.quota_status = ...` 时不能用 `namedtuple`**；
+`SimpleNamespace` 适合临时内部句柄，`@dataclass class QuotaBill: quota_status: dict`
+适合想长期演进（加方法/字段）时。另外 `async with ... as bill` 后变量在函数作用域仍有效
+（PEP 343 / 语言参考 §8.5 等价于 `try` 内普通赋值，不建块级作用域），出块后直接用
+`bill.quota_status` 即最终快照（完整依据见 `concurrency_notes.md` §2-E）。
+
 - **入口计费时机**：进 handler 后才进 `async with`——pydantic 校验 400 根本不进块，零扣零退；
 - **非流式结算时机**：return 前结算完，响应里的额度快照就是最终值；
 - **流式结算时机**：**必须写在 SSE 生成器函数内部包住真正的 `async for` 循环**（若只写在创建
