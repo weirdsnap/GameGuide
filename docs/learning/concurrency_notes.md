@@ -254,6 +254,42 @@ with demo() as r:                      # 只能在 with 块里使用一次（生
   最后统一 `stack.close()`（或 `with ExitStack() as stack:`）按逆序全部退出——适合
   「按运行期条件创建 N 个资源」的场景（前文 pytest 测试管理多个 TestClient 用过）。
 
+#### E. `with ... as x:` 的变量出了 `with` 还能用吗？（合法性与最佳实践）
+
+**合法，有官方语言参考明确定义**。Python 语言参考 §8.5 给出等价展开
+（[官方原文](https://docs.python.org/3/reference/compound_stmts.html#the-with-statement)，源自 PEP 343）：
+
+```python
+manager = (EXPRESSION)
+enter = manager.__enter__
+exit = manager.__exit__
+value = enter()
+hit_except = False
+try:
+    TARGET = value          # 关键：就是一句普通的赋值语句，不包任何新作用域！
+    SUITE
+except:
+    hit_except = True
+    if not exit(*sys.exc_info()):
+        raise
+finally:
+    if not hit_except:
+        exit(None, None, None)
+```
+
+- **作用域规则**：官方教程 §9.2 与 PEP 227——Python 只按 module / function（含外层函数）
+  / class / 推导式划分作用域；`if`、`for`、`while`、`try`、`with` 的缩进只控制执行流，
+  **不创建命名空间**。`as x` 赋值进的就是当前函数局部作用域（[教程原文](https://docs.python.org/3/tutorial/classes.html#python-scopes-and-namespaces)）。
+- 自验小技巧：块里赋值后未走到赋值的路径在块外读它，抛的是 **`UnboundLocalError`**
+  （"cannot access local variable..."）而不是 `NameError`——证明编译器已把它编为函数局部变量。
+- **最佳实践分界**：
+  - ✅ **带纯值/快照出来用**：如 `with open(...) as f: data = f.read()` 出来用 `data`，
+    或 `async with quota_billing(...) as bill:` 出来后用 `bill.quota_status`（最终结算快照）。
+  - ❌ **带已关闭/已释放的资源本体出来继续操作**：如出 `with` 后还调 `f.read()`（文件已关）。
+  - ⚠️ **避免条件分支才赋值、分支外裸用**（`if cond: x=1` 后外面用 `x`）——静态工具会报
+    `possibly-unbound-variable`。而顺序执行的 `async with ... as bill` 能走到下一行就必然
+    已绑定（未绑定的情形均已抛异常离开函数），连 lint 都不会告警。
+
 ## 3. 有 GIL 为什么还要锁
 
 GIL 只保证**单个字节码**原子，不保证一段逻辑原子。以 `consume()` 为例，
